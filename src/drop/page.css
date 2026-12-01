@@ -66,26 +66,29 @@ article.card::before {
   display: flex;
   flex: none;
   align-items: flex-end;
-  gap: 3px;
+  gap: 2.5px;
   width: 26px;
-  height: 26px;
+  height: 24px;
   margin-block-start: .35rem;
-  padding-block-end: 2px;
-  border-bottom: 1px solid var(--border);
-  box-sizing: content-box;
+  padding: 0 0 2px 1px;
+  border-bottom: 2px solid color-mix(in srgb, var(--foreground) 38%, transparent);
+  box-sizing: border-box;
 }
 .mark i {
-  width: 5px;
-  border-radius: 1px 1px 0 0;
-  background: color-mix(in srgb, var(--foreground) 30%, transparent);
+  flex: none;
+  width: 4.5px;
+  background: color-mix(in srgb, var(--foreground) 34%, transparent);
 }
-.mark i:nth-child(1) { height: 58%; }
-.mark i:nth-child(2) {
-  height: 100%;
+.mark i:nth-child(1) { height: 78%; }
+.mark i:nth-child(2) { height: 100%; }
+.mark i:nth-child(3) {
+  height: 92%;
+  margin-inline-start: 4px;
   background: var(--spine);
+  transform-origin: bottom left;
+  transform: rotate(-15deg);
   animation: shelve 3.6s cubic-bezier(.3, .7, .3, 1) infinite;
 }
-.mark i:nth-child(3) { height: 76%; }
 
 form {
   margin-top: 1.25rem;
@@ -274,9 +277,9 @@ article.card button:not(.outline):disabled {
   to { opacity: 1; transform: none; }
 }
 @keyframes shelve {
-  0%, 70%, 100% { transform: translateY(0); }
-  78% { transform: translateY(-2px); }
-  86% { transform: translateY(0); }
+  0%, 70%, 100% { transform: rotate(-15deg); }
+  78% { transform: rotate(-15deg) translateY(-2px); }
+  86% { transform: rotate(-15deg); }
 }
 @media (max-width: 30rem) {
   body {
