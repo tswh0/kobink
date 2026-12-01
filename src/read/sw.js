@@ -1,4 +1,4 @@
-const SHELL = "kobink-shell-v2";
+const SHELL = "kobink-shell-v3";
 const BOOK = "kobink-book-";
 const PRECACHE = [
   "/offline",
