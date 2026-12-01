@@ -440,6 +440,8 @@ status -X PUT -b "$jar" -H 'content-type: application/json' \
 shelf=$(curl -s -b "$jar" "$BASE/")
 first=$(grep -o 'href="/read/[0-9a-f-]\{36\}"' <<< "$shelf" | sed 's#href="/read/##; s#"##' | sed -n 1p)
 [ "$first" = "$second" ] || fail "a book with fresh progress is not on top"
+row=$(grep "data-book=\"$second\"" <<< "$shelf")
+[[ $row == *'data-action="read"'* && $row == *'data-action="unread"'* ]] || fail "in-progress book is missing cover read/unread buttons"
 
 status -X PUT -H 'content-type: application/json' \
     -d '{"ReadingStates":[{"CurrentBookmark":{"ProgressPercent":15,"ContentSourceProgressPercent":5,"Location":{"Source":"a","Type":"KoboSpan","Value":""}},"StatusInfo":{"Status":"Reading"}}]}' \
@@ -460,11 +462,16 @@ json "unread resets the status" "$(cat "$LIB/.kobink-progress/$second.json")" '.
 shelf=$(curl -s -b "$jar" "$BASE/")
 first=$(grep -o 'href="/read/[0-9a-f-]\{36\}"' <<< "$shelf" | sed 's#href="/read/##; s#"##' | sed -n 1p)
 [ "$first" != "$second" ] || fail "an unread book still sorts as recently read"
+row=$(grep "data-book=\"$second\"" <<< "$shelf")
+[[ $row != *'data-action='* ]] || fail "unread book still shows cover action buttons"
 
 status -X PUT -H 'content-type: application/json' \
     -d '{"ReadingStates":[{"CurrentBookmark":{"ProgressPercent":12,"ContentSourceProgressPercent":5,"Location":{"Source":"a","Type":"KoboSpan","Value":""}},"StatusInfo":{"Status":"Finished"}}]}' \
     "$(api "/kobo/v1/library/$second/state")" > /dev/null
 json "finished is 100%" "$(cat "$LIB/.kobink-progress/$second.json")" '.percent == 100' true
+shelf=$(curl -s -b "$jar" "$BASE/")
+row=$(grep "data-book=\"$second\"" <<< "$shelf")
+[[ $row == *'data-action="unread"'* && $row != *'data-action="read"'* ]] || fail "finished book should only show the unread cover button"
 
 section "batch"
 cp "$LIB/R.F. Kuang/Babel - Rebecca F. Kuang (2022).epub" "$WORK/one.epub"

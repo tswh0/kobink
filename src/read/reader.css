@@ -76,12 +76,30 @@
 }
 
 .book {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.book .cover-box {
+  position: relative;
+}
+
+.book .book-link {
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
   color: inherit;
   text-decoration: none;
   outline-offset: 6px;
+}
+
+.book .book-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
 }
 
 .book .cover {
@@ -148,12 +166,65 @@
   display: block;
 }
 
+.book .cover-actions {
+  position: absolute;
+  inset-block-end: 0.35rem;
+  inset-inline-end: 0.35rem;
+  z-index: 2;
+  display: flex;
+  gap: 0.3rem;
+  transition: transform 0.2s cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+.book .cover-action {
+  width: 1.75rem;
+  height: 1.75rem;
+  min-width: 1.75rem;
+  min-height: 1.75rem;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-full);
+  border: 1px solid rgb(255 255 255 / 0.24);
+  background: rgb(16 16 18 / 0.72);
+  color: #f5f5f5;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.35);
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s;
+}
+
+.book .cover-action[data-action="read"]:hover,
+.book .cover-action[data-action="read"]:focus-visible {
+  background: var(--spine);
+  border-color: var(--spine);
+  color: var(--background);
+}
+
+.book .cover-action[data-action="unread"]:hover,
+.book .cover-action[data-action="unread"]:focus-visible {
+  background: rgb(16 16 18 / 0.92);
+  border-color: rgb(255 255 255 / 0.55);
+}
+
+.book .cover-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .book:hover .cover,
-.book:focus-visible .cover {
+.book:has(.book-link:focus-visible) .cover {
   transform: translateY(-3px);
   box-shadow:
     0 2px 4px rgb(0 0 0 / 0.2),
     0 18px 34px -16px rgb(0 0 0 / 0.5);
+}
+
+.book:hover .cover-actions,
+.book:has(.book-link:focus-visible) .cover-actions {
+  transform: translateY(-3px);
 }
 
 .book .name {
@@ -643,8 +714,22 @@
     gap: 0.95rem 0.8rem;
   }
 
-  .book {
+  .book,
+  .book .book-link {
     gap: 0.4rem;
+  }
+
+  .book .cover-actions {
+    inset-block-end: 0.3rem;
+    inset-inline-end: 0.3rem;
+    gap: 0.25rem;
+  }
+
+  .book .cover-action {
+    width: 1.65rem;
+    height: 1.65rem;
+    min-width: 1.65rem;
+    min-height: 1.65rem;
   }
 
   .book .name {

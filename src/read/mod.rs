@@ -214,9 +214,17 @@ async fn shelf(
 
     let mut markup = String::new();
 
+    const READ_ICON: &str = r#"<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.5 6.4 11.7 12.8 4.6"/></svg>"#;
+    const UNREAD_ICON: &str = r#"<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6.5a4.8 4.8 0 1 1 1 5.2"/><path d="M3.5 3.3v3.2h3.2"/></svg>"#;
+
     for book in &order {
         let state = states.get(&book.id.to_string());
         let percent = state.map(|state| state.percent).unwrap_or_default();
+        let finished = state.is_some_and(|progress| {
+            progress.status != "ReadyToRead"
+                && (progress.status == "Finished" || progress.percent >= 99.5)
+        });
+        let in_progress = !finished && active(state);
         let key = api_key();
         let cover = format!(
             "/{key}/{}/{}/{}/false/image.jpg",
@@ -227,26 +235,35 @@ async fn shelf(
             book.id, COVER.0, COVER.1
         );
 
-        let meter = if percent > 0.0 {
-            let label = if percent >= 99.5 {
-                "Finished".to_string()
-            } else {
-                format!("{percent:.0}%")
-            };
-
+        let meter = if finished {
+            r#"<progress max="100" value="100.0"></progress><span>Finished</span>"#.to_string()
+        } else if in_progress {
             format!(
-                r#"<progress max="100" value="{percent:.1}"></progress><span>{label}</span>"#
+                r#"<progress max="100" value="{percent:.1}"></progress><span>{percent:.0}%</span>"#
+            )
+        } else {
+            String::new()
+        };
+
+        let actions = if in_progress {
+            format!(
+                r#"<div class="cover-actions"><button class="cover-action" type="button" data-action="read" aria-label="Mark as read" title="Mark as read">{READ_ICON}</button><button class="cover-action" type="button" data-action="unread" aria-label="Mark as unread" title="Mark as unread">{UNREAD_ICON}</button></div>"#
+            )
+        } else if finished {
+            format!(
+                r#"<div class="cover-actions"><button class="cover-action" type="button" data-action="unread" aria-label="Mark as unread" title="Mark as unread">{UNREAD_ICON}</button></div>"#
             )
         } else {
             String::new()
         };
 
         markup.push_str(&format!(
-            r#"<li><a class="book" href="/read/{id}"><span class="cover" data-initials="{initials}"><img src="{cover}" srcset="{cover} 1x, {crisp} 2x" alt="" loading="lazy" decoding="async"></span><span class="name">{title}</span><span class="by">{author}</span><span class="read-line">{meter}</span></a></li>"#,
+            r#"<li class="book" data-book="{id}"><div class="cover-box"><div class="cover" data-initials="{initials}"><img src="{cover}" srcset="{cover} 1x, {crisp} 2x" alt="" loading="lazy" decoding="async"></div>{actions}</div><a class="book-link" href="/read/{id}"><span class="name">{title}</span><span class="by">{author}</span><span class="read-line">{meter}</span></a></li>"#,
             id = book.id,
             initials = escape(&initials(&book.title)),
             cover = cover,
             crisp = crisp,
+            actions = actions,
             title = escape(&book.title),
             author = escape(&book.author),
             meter = meter,
