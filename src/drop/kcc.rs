@@ -131,7 +131,7 @@ pub async fn convert(
         ));
     }
 
-    if !output.exists() {
+    if !tokio::fs::try_exists(output).await.unwrap_or(false) {
         return Err(format!("kcc wrote nothing to {}", output.display()));
     }
 

@@ -18,6 +18,8 @@ struct Snapshot {
 }
 
 static SNAPSHOT: Mutex<Option<Snapshot>> = Mutex::new(None);
+static WRITE: Mutex<()> = Mutex::new(());
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Progress {
@@ -46,10 +48,6 @@ pub fn load(library_path: &str, id: &str) -> Option<Progress> {
     let bytes = fs::read(dir(library_path).join(format!("{id}.json"))).ok()?;
 
     serde_json::from_slice(&bytes).ok()
-}
-
-pub fn all(library_path: &str) -> HashMap<String, Progress> {
-    (*snapshot(library_path)).clone()
 }
 
 pub fn snapshot(library_path: &str) -> Arc<HashMap<String, Progress>> {
@@ -115,13 +113,33 @@ pub fn save(library_path: &str, id: &str, progress: &mut Progress) -> std::io::R
 
     let body = serde_json::to_vec(progress).map_err(std::io::Error::other)?;
     let target = dir.join(format!("{id}.json"));
-    let temp = dir.join(format!("{id}.json.tmp"));
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = dir.join(format!("{id}.{}.{seq}.tmp", std::process::id()));
 
-    fs::write(&temp, body)?;
-    fs::rename(&temp, &target)?;
+    if let Err(error) = fs::write(&temp, body) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&temp, &target) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
     bump(progress.updated);
 
     Ok(())
+}
+
+pub fn update<F>(library_path: &str, id: &str, build: F) -> std::io::Result<Progress>
+where
+    F: FnOnce(Option<Progress>) -> Progress,
+{
+    let _guard = WRITE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let stored = load(library_path, id);
+    let mut merged = build(stored);
+    save(library_path, id, &mut merged)?;
+    Ok(merged)
 }
 
 pub fn merge(stored: Option<Progress>, mut incoming: Progress) -> Progress {
@@ -170,12 +188,20 @@ fn settle(mut progress: Progress) -> Progress {
 }
 
 pub fn remove(library_path: &str, id: &str) {
+    let _guard = WRITE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
     if fs::remove_file(dir(library_path).join(format!("{id}.json"))).is_ok() {
         bump(now());
     }
 }
 
 pub fn prune(library_path: &str, keep: &HashSet<String>) -> usize {
+    let _guard = WRITE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
     let Ok(entries) = fs::read_dir(dir(library_path)) else {
         return 0;
     };
@@ -201,7 +227,7 @@ pub fn prune(library_path: &str, keep: &HashSet<String>) -> usize {
 }
 
 pub fn init(library_path: &str) {
-    let newest = all(library_path)
+    let newest = snapshot(library_path)
         .values()
         .map(|progress| progress.updated)
         .max()

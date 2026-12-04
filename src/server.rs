@@ -166,7 +166,7 @@ async fn security_headers(
     request: axum::extract::Request,
     next: middleware::Next,
 ) -> axum::response::Response {
-    let path = request.uri().path().to_string();
+    let path = request.uri().path();
     let kobo = path.contains("/kobo/v1/");
     let book_file = path.starts_with("/read/") && path.contains("/res/");
     let reader = path.starts_with("/read");

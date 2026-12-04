@@ -160,11 +160,27 @@ async fn receive(
     let mut profile = kcc::DEFAULT_PROFILE.to_string();
     let mut interrupted = false;
 
-    while let Ok(Some(field)) = multipart.next_field().await {
+    loop {
+        let field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(error) => {
+                warn!("upload interrupted reading multipart stream: {error}");
+                interrupted = true;
+                break;
+            }
+        };
         let name = field.name().unwrap_or_default().to_string();
 
         match name.as_str() {
-            "profile" => profile = field.text().await.unwrap_or_default(),
+            "profile" => match field.text().await {
+                Ok(value) => profile = value,
+                Err(error) => {
+                    warn!("upload interrupted reading profile field: {error}");
+                    interrupted = true;
+                    break;
+                }
+            },
             "file" => {
                 let file_name = field.file_name().unwrap_or_default().to_string();
                 let index = parts.len();
@@ -218,9 +234,9 @@ async fn store(library_path: &str, work: &Path, part: Part, profile: &str) -> &'
 
     match classify(&name) {
         Some(Kind::Book) => {
-            let target = unique(Path::new(library_path), &name);
+            let target = unique(Path::new(library_path), &name).await;
 
-            match tokio::fs::copy(&part.path, &target).await {
+            match atomic_copy(&part.path, &target).await {
                 Ok(_) => {
                     info!("dropped {} ({} bytes)", target.display(), part.size);
                     "ok"
@@ -277,9 +293,9 @@ async fn convert(
         };
     }
 
-    let target = unique(Path::new(library_path), &format!("{title}{suffix}"));
+    let target = unique(Path::new(library_path), &format!("{title}{suffix}")).await;
 
-    match tokio::fs::copy(&output, &target).await {
+    match atomic_copy(&output, &target).await {
         Ok(bytes) => {
             info!(
                 "converted {name} -> {} ({bytes} bytes, profile {profile})",
@@ -290,6 +306,24 @@ async fn convert(
         }
         Err(error) => write_failure(&target, &error),
     }
+}
+
+async fn atomic_copy(src: &Path, target: &Path) -> std::io::Result<u64> {
+    let part = target.with_extension(format!("{}.part", Uuid::new_v4().simple()));
+    let bytes = match tokio::fs::copy(src, &part).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(error);
+        }
+    };
+
+    if let Err(error) = tokio::fs::rename(&part, target).await {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(error);
+    }
+
+    Ok(bytes)
 }
 
 fn write_failure(target: &Path, error: &std::io::Error) -> &'static str {

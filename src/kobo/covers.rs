@@ -187,14 +187,15 @@ fn decode(data: &[u8]) -> Option<DynamicImage> {
     reader.decode().ok()
 }
 
+static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn render(image: &DynamicImage, width: u32, height: u32) -> Option<Vec<u8>> {
-    let fitted = if image.width() <= width && image.height() <= height {
-        image.clone()
+    let rgb = if image.width() <= width && image.height() <= height {
+        image.to_rgb8()
     } else {
-        image.resize(width, height, FilterType::Triangle)
+        image.resize(width, height, FilterType::Triangle).to_rgb8()
     };
 
-    let rgb = fitted.to_rgb8();
     let mut bytes = Vec::new();
     JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY)
         .encode(
@@ -213,7 +214,15 @@ fn store(book_id: &str, width: u32, height: u32, bytes: &[u8]) {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let _ = fs::write(path, bytes);
+        let seq = TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp = path.with_extension(format!("{}.{seq}.tmp", std::process::id()));
+        if fs::write(&temp, bytes).is_ok() {
+            if fs::rename(&temp, &path).is_err() {
+                let _ = fs::remove_file(&temp);
+            }
+        } else {
+            let _ = fs::remove_file(&temp);
+        }
     }
 }
 

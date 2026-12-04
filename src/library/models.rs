@@ -157,9 +157,16 @@ pub fn version(books: &[Book]) -> u64 {
     hash
 }
 
-pub fn scan(library_path: &str, previous: &[Book]) -> Vec<Book> {
+pub struct ScanResult {
+    pub books: Vec<Book>,
+    pub unreadable: usize,
+    pub walk_errors: usize,
+}
+
+pub fn scan(library_path: &str, previous: &[Book]) -> ScanResult {
     let mut books = Vec::new();
     let mut unreadable = 0;
+    let mut walk_errors = 0;
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
 
     let known: HashMap<&Path, &Book> = previous
@@ -170,9 +177,19 @@ pub fn scan(library_path: &str, previous: &[Book]) -> Vec<Book> {
     for entry in WalkDir::new(library_path)
         .into_iter()
         .filter_entry(|entry| entry.depth() == 0 || !hidden(entry))
-        .filter_map(|e| e.ok())
-        .filter(|e| !e.file_type().is_dir())
     {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                walk_errors += 1;
+                tracing::warn!("library walk error: {error}");
+                continue;
+            }
+        };
+
+        if entry.file_type().is_dir() {
+            continue;
+        }
         let format = extension(entry.path());
 
         if format != SYNCED {
@@ -185,7 +202,11 @@ pub fn scan(library_path: &str, previous: &[Book]) -> Vec<Book> {
 
         let metadata = match entry.metadata() {
             Ok(metadata) => metadata,
-            Err(_) => continue,
+            Err(error) => {
+                walk_errors += 1;
+                tracing::warn!("library metadata error for {}: {error}", entry.path().display());
+                continue;
+            }
         };
 
         let size = metadata.len();
@@ -221,7 +242,11 @@ pub fn scan(library_path: &str, previous: &[Book]) -> Vec<Book> {
         breakdown(&skipped)
     );
 
-    books
+    ScanResult {
+        books,
+        unreadable,
+        walk_errors,
+    }
 }
 
 fn extension(path: &Path) -> String {
@@ -363,7 +388,10 @@ fn series_from_title(title: &str) -> Option<BookSeries> {
     None
 }
 
+static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub async fn refresh(library: Arc<Mutex<LibraryState>>) {
+    let _refresh_guard = REFRESH.lock().await;
     let (path, previous) = {
         let state = library
             .lock()
@@ -371,52 +399,59 @@ pub async fn refresh(library: Arc<Mutex<LibraryState>>) {
         (state.path.clone(), state.books.clone())
     };
 
+    let previous_count = previous.len();
     let known: HashSet<Uuid> = previous.iter().map(|book| book.id).collect();
 
-    let books = match tokio::task::spawn_blocking(move || scan(&path, &previous)).await {
-        Ok(books) => books,
+    let scanned = match tokio::task::spawn_blocking(move || scan(&path, &previous)).await {
+        Ok(scanned) => scanned,
         Err(error) => {
             tracing::warn!("library scan failed: {error}");
             return;
         }
     };
 
+    let ScanResult {
+        books,
+        unreadable,
+        walk_errors,
+    } = scanned;
+
     let version = version(&books);
     let count = books.len();
+    let unsafe_to_prune =
+        walk_errors > 0 || unreadable > 0 || (count == 0 && previous_count > 0);
+    let kept: Option<HashSet<String>> = (!unsafe_to_prune)
+        .then(|| books.iter().map(|book| book.id.to_string()).collect());
     let added: Vec<Book> = books
         .iter()
         .filter(|book| !known.contains(&book.id))
         .cloned()
         .collect();
 
-    {
+    let prune_path = {
         let mut state = library
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.books = Arc::new(books);
         state.version = version;
-    }
+        state.path.clone()
+    };
 
     tracing::info!("library refreshed: {} books", count);
 
-    let (kept, prune_path): (HashSet<String>, String) = {
-        let state = library
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(kept) = kept {
+        tokio::task::spawn_blocking(move || {
+            let removed = crate::library::progress::prune(&prune_path, &kept);
 
-        (
-            state.books.iter().map(|book| book.id.to_string()).collect(),
-            state.path.clone(),
-        )
-    };
-
-    tokio::task::spawn_blocking(move || {
-        let removed = crate::library::progress::prune(&prune_path, &kept);
-
-        if removed > 0 {
-            tracing::info!("progress: removed {removed} entr(y/ies) of books that are gone");
-        }
-    });
+            if removed > 0 {
+                tracing::info!("progress: removed {removed} entr(y/ies) of books that are gone");
+            }
+        });
+    } else {
+        tracing::warn!(
+            "progress: skipping prune (books={count}, previous={previous_count}, unreadable={unreadable}, walk_errors={walk_errors})"
+        );
+    }
 
     if !added.is_empty() {
         tokio::task::spawn_blocking(move || {
@@ -444,7 +479,7 @@ pub async fn retire(library_path: &str, path: &Path) -> std::io::Result<Option<P
     tokio::fs::create_dir_all(&trash).await?;
 
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let target = unique(&trash, &name);
+    let target = unique(&trash, &name).await;
 
     match tokio::fs::rename(path, &target).await {
         Ok(()) => {}
@@ -455,18 +490,35 @@ pub async fn retire(library_path: &str, path: &Path) -> std::io::Result<Option<P
     }
 
     // a rename keeps the mtime the book had in the library, but TRASH_DAYS counts from the delete
-    tokio::fs::File::open(&target)
-        .await?
-        .set_modified(SystemTime::now())
-        .await?;
+    let touched = match tokio::fs::File::open(&target).await {
+        Ok(file) => file.set_modified(SystemTime::now()).await,
+        Err(error) => Err(error),
+    };
+
+    if let Err(error) = touched {
+        let temp = target.with_extension(format!("{}.touch", Uuid::new_v4().simple()));
+        let copied = tokio::fs::copy(&target, &temp).await;
+        match copied {
+            Ok(_) => {
+                if let Err(rename_err) = tokio::fs::rename(&temp, &target).await {
+                    let _ = tokio::fs::remove_file(&temp).await;
+                    tracing::warn!("cannot touch {}: {error}; fallback rename failed: {rename_err}", target.display());
+                }
+            }
+            Err(copy_err) => {
+                let _ = tokio::fs::remove_file(&temp).await;
+                tracing::warn!("cannot touch {}: {error}; fallback copy failed: {copy_err}", target.display());
+            }
+        }
+    }
 
     Ok(Some(target))
 }
 
-pub fn unique(dir: &Path, name: &str) -> PathBuf {
+pub async fn unique(dir: &Path, name: &str) -> PathBuf {
     let candidate = dir.join(name);
 
-    if !candidate.exists() {
+    if !tokio::fs::try_exists(&candidate).await.unwrap_or(false) {
         return candidate;
     }
 
@@ -483,7 +535,7 @@ pub fn unique(dir: &Path, name: &str) -> PathBuf {
     for number in 2..1000 {
         let candidate = dir.join(format!("{stem} ({number}).{extension}"));
 
-        if !candidate.exists() {
+        if !tokio::fs::try_exists(&candidate).await.unwrap_or(false) {
             return candidate;
         }
     }

@@ -7,7 +7,7 @@ use std::{
 };
 
 use axum::{
-    body::Body,
+    body::{Body, Bytes},
     extract::{Path as Route, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
     response::{Html, IntoResponse, Redirect, Response},
@@ -48,10 +48,13 @@ const MAX_CACHED_BOOKS: usize = 3;
 const MAX_CACHED_BYTES: u64 = 96 * 1024 * 1024;
 const MAX_CACHED_PARSES: usize = 3;
 
+type CachedArchive = Arc<Mutex<zip::ZipArchive<Cursor<Arc<[u8]>>>>>;
+
 struct CachedBook {
     path: PathBuf,
     size: u64,
-    bytes: Arc<Vec<u8>>,
+    bytes: Arc<[u8]>,
+    archive: Option<CachedArchive>,
 }
 
 struct CachedStructure {
@@ -69,8 +72,8 @@ struct CachedIndex {
 struct ShelfPage {
     library: u64,
     progress: u64,
-    html: Arc<Vec<u8>>,
-    gzip: Arc<Vec<u8>>,
+    html: Bytes,
+    gzip: Bytes,
 }
 
 static BOOKS: Mutex<Vec<CachedBook>> = Mutex::new(Vec::new());
@@ -163,24 +166,43 @@ async fn shelf(
         return Html(crate::drop::login_page(status.status.as_deref())).into_response();
     }
 
-    let (library_path, books) = {
+    let (library_path, books, library_version) = {
         let state = library
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        (state.path.clone(), state.books.clone())
+        (state.path.clone(), state.books.clone(), state.version)
     };
 
-    let library_version = crate::library::models::version(&books);
     let generation = progress::generation();
 
     if let Some(page) = cached_shelf(library_version, generation) {
         return page.into_response(headers);
     }
 
-    let states = tokio::task::spawn_blocking(move || progress::all(&library_path))
-        .await
-        .unwrap_or_default();
+    let page = match tokio::task::spawn_blocking(move || {
+        build_shelf(&library_path, &books, library_version, generation)
+    })
+    .await
+    {
+        Ok(page) => page,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+
+    *SHELF_PAGES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ShelfPage {
+        library: page.library,
+        progress: page.progress,
+        html: page.html.clone(),
+        gzip: page.gzip.clone(),
+    });
+
+    page.into_response(headers)
+}
+
+fn build_shelf(library_path: &str, books: &[Book], library_version: u64, generation: u64) -> ShelfPage {
+    let states = progress::snapshot(library_path);
 
     let active = |state: Option<&Progress>| {
         state.is_some_and(|progress| {
@@ -192,12 +214,12 @@ async fn shelf(
 
     let reading = states.values().filter(|progress| active(Some(progress))).count();
 
-    let mut order: Vec<&Book> = books.iter().collect();
-    order.sort_by(|left, right| {
-        let left_state = states.get(&left.id.to_string());
-        let right_state = states.get(&right.id.to_string());
-
-        match (active(left_state), active(right_state)) {
+    let mut order: Vec<(&Book, Option<&Progress>)> = books
+        .iter()
+        .map(|book| (book, states.get(&book.id.to_string())))
+        .collect();
+    order.sort_by(|(left, left_state), (right, right_state)| {
+        match (active(*left_state), active(*right_state)) {
             (true, true) => {
                 let left_stamp = left_state.map(|state| state.updated).unwrap_or_default();
                 let right_stamp = right_state.map(|state| state.updated).unwrap_or_default();
@@ -213,19 +235,19 @@ async fn shelf(
     });
 
     let mut markup = String::new();
+    let key = api_key();
 
     const READ_ICON: &str = r#"<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.5 6.4 11.7 12.8 4.6"/></svg>"#;
     const UNREAD_ICON: &str = r#"<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6.5a4.8 4.8 0 1 1 1 5.2"/><path d="M3.5 3.3v3.2h3.2"/></svg>"#;
 
-    for book in &order {
-        let state = states.get(&book.id.to_string());
+    for (book, state) in &order {
+        let state = *state;
         let percent = state.map(|state| state.percent).unwrap_or_default();
         let finished = state.is_some_and(|progress| {
             progress.status != "ReadyToRead"
                 && (progress.status == "Finished" || progress.percent >= 99.5)
         });
         let in_progress = !finished && active(state);
-        let key = api_key();
         let cover = format!(
             "/{key}/{}/{}/{}/false/image.jpg",
             book.id, THUMB.0, THUMB.1
@@ -277,30 +299,19 @@ async fn shelf(
         format!("{} books", books.len())
     };
 
-    let html = Arc::new(
+    let html = Bytes::from(
         SHELF
             .replace("{{COUNT}}", &lede)
             .replace("{{BOOKS}}", &markup)
             .into_bytes(),
     );
-    let gzip = Arc::new(deflate(&html));
-    let page = ShelfPage {
+    let gzip = Bytes::from(deflate(&html));
+    ShelfPage {
         library: library_version,
         progress: generation,
         html,
         gzip,
-    };
-
-    *SHELF_PAGES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ShelfPage {
-        library: page.library,
-        progress: page.progress,
-        html: page.html.clone(),
-        gzip: page.gzip.clone(),
-    });
-
-    page.into_response(headers)
+    }
 }
 
 fn cached_shelf(library: u64, progress: u64) -> Option<ShelfPage> {
@@ -333,12 +344,12 @@ impl ShelfPage {
         let accepted = headers
             .get(header::ACCEPT_ENCODING)
             .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.contains("gzip"));
+            .is_some_and(|value| value.to_ascii_lowercase().contains("gzip"));
 
         let body = if accepted {
-            Body::from((*self.gzip).clone())
+            Body::from(self.gzip)
         } else {
-            Body::from((*self.html).clone())
+            Body::from(self.html)
         };
         let mut response = Response::new(body);
         let head = response.headers_mut();
@@ -483,9 +494,10 @@ async fn write_progress(
             ..Default::default()
         };
 
-        let mut merged = progress::merge(progress::load(&library_path, &wanted_id), incoming);
-
-        progress::save(&library_path, &wanted_id, &mut merged)
+        progress::update(&library_path, &wanted_id, |stored| {
+            progress::merge(stored, incoming)
+        })
+        .map(|_| ())
     })
     .await;
 
@@ -665,10 +677,20 @@ fn structure_for(path: &Path, fixed: bool) -> Option<Arc<Structure>> {
         }
     }
 
-    let body = Arc::new(structure_of(path, fixed)?);
+    let body = Arc::new(structure_of(path, size, fixed)?);
     let mut cache = STRUCTURES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    if let Some(at) = cache
+        .iter()
+        .position(|cached| cached.path == path && cached.size == size)
+    {
+        let entry = cache.remove(at);
+        let existing = entry.body.clone();
+        cache.push(entry);
+        return Some(existing);
+    }
 
     while cache.len() >= MAX_CACHED_PARSES {
         cache.remove(0);
@@ -683,8 +705,9 @@ fn structure_for(path: &Path, fixed: bool) -> Option<Arc<Structure>> {
     Some(body)
 }
 
-fn structure_of(path: &Path, fixed: bool) -> Option<Structure> {
+fn structure_of(path: &Path, size: u64, fixed: bool) -> Option<Structure> {
     let mut doc = EpubDoc::new(path).ok()?;
+    store_index(path, size, build_index(&doc.resources));
     let mut labels: HashMap<String, String> = HashMap::new();
     index_toc(&doc.toc, &mut labels);
 
@@ -831,45 +854,61 @@ fn initials(title: &str) -> String {
 }
 
 fn escape(text: &str) -> String {
-    text.chars()
-        .map(|character| match character {
-            '&' => "&amp;".to_string(),
-            '<' => "&lt;".to_string(),
-            '>' => "&gt;".to_string(),
-            '"' => "&quot;".to_string(),
-            '\'' => "&#39;".to_string(),
-            other => other.to_string(),
-        })
-        .collect()
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
-fn book_bytes(path: &Path) -> Option<Arc<Vec<u8>>> {
-    let meta = std::fs::metadata(path).ok()?;
+fn cached_book(path: &Path, size: u64) -> Option<(Arc<[u8]>, Option<CachedArchive>)> {
+    {
+        let mut cache = BOOKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if let Some(at) = cache
+            .iter()
+            .position(|cached| cached.path == path && cached.size == size)
+        {
+            let entry = cache.remove(at);
+            let hit = (entry.bytes.clone(), entry.archive.clone());
+            cache.push(entry);
+
+            return Some(hit);
+        }
+    }
+
+    if size > MAX_CACHED_BYTES {
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(path).ok()?);
+        return Some((bytes, None));
+    }
+
+    let bytes: Arc<[u8]> = Arc::from(std::fs::read(path).ok()?);
+    let archive = zip::ZipArchive::new(Cursor::new(bytes.clone()))
+        .ok()
+        .map(|archive| Arc::new(Mutex::new(archive)));
+
     let mut cache = BOOKS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     if let Some(at) = cache
         .iter()
-        .position(|cached| cached.path == path && cached.size == meta.len())
+        .position(|cached| cached.path == path && cached.size == size)
     {
         let entry = cache.remove(at);
-        let bytes = entry.bytes.clone();
-        drop(cache);
-
-        return Some(bytes);
+        let hit = (entry.bytes.clone(), entry.archive.clone());
+        cache.push(entry);
+        return Some(hit);
     }
-
-    drop(cache);
-
-    if meta.len() > MAX_CACHED_BYTES {
-        return std::fs::read(path).ok().map(Arc::new);
-    }
-
-    let bytes = Arc::new(std::fs::read(path).ok()?);
-    let mut cache = BOOKS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     while cache.len() >= MAX_CACHED_BOOKS {
         cache.remove(0);
@@ -877,28 +916,29 @@ fn book_bytes(path: &Path) -> Option<Arc<Vec<u8>>> {
 
     cache.push(CachedBook {
         path: path.to_path_buf(),
-        size: meta.len(),
+        size,
         bytes: bytes.clone(),
+        archive: archive.clone(),
     });
 
-    Some(bytes)
+    Some((bytes, archive))
 }
 
 fn open_resource(path: &Path, wanted: &str) -> Option<(Vec<u8>, String)> {
-    let resources = resources_for(path)?;
+    let size = std::fs::metadata(path).ok()?.len();
+    let resources = resources_for(path, size)?;
     let (name, mime) = resources.get(wanted)?;
 
-    if let Some(content) = read_entry(path, name) {
+    if let Some(content) = read_entry(path, size, name) {
         return Some((content, mime.clone()));
     }
 
-    let bytes = book_bytes(path)?;
+    let (bytes, _) = cached_book(path, size)?;
 
     read_with_epub(&bytes, wanted)
 }
 
-fn resources_for(path: &Path) -> Option<Arc<HashMap<String, (String, String)>>> {
-    let size = std::fs::metadata(path).ok()?.len();
+fn resources_for(path: &Path, size: u64) -> Option<Arc<HashMap<String, (String, String)>>> {
 
     {
         let mut cache = INDEXES
@@ -918,9 +958,18 @@ fn resources_for(path: &Path) -> Option<Arc<HashMap<String, (String, String)>>> 
     }
 
     let doc = EpubDoc::new(path).ok()?;
+    let resources = build_index(&doc.resources);
+    store_index(path, size, resources.clone());
+
+    Some(resources)
+}
+
+fn build_index(
+    items: &HashMap<String, epub::doc::ResourceItem>,
+) -> Arc<HashMap<String, (String, String)>> {
     let mut resources: HashMap<String, (String, String)> = HashMap::new();
 
-    for resource in doc.resources.values() {
+    for resource in items.values() {
         let name = resource.path.to_string_lossy().replace('\\', "/");
         let entry = (
             resource.path.to_string_lossy().into_owned(),
@@ -935,10 +984,20 @@ fn resources_for(path: &Path) -> Option<Arc<HashMap<String, (String, String)>>> 
         resources.insert(name, entry);
     }
 
-    let resources = Arc::new(resources);
+    Arc::new(resources)
+}
+
+fn store_index(path: &Path, size: u64, resources: Arc<HashMap<String, (String, String)>>) {
     let mut cache = INDEXES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    if let Some(at) = cache
+        .iter()
+        .position(|cached| cached.path == path && cached.size == size)
+    {
+        cache.remove(at);
+    }
 
     while cache.len() >= MAX_CACHED_PARSES {
         cache.remove(0);
@@ -947,25 +1006,24 @@ fn resources_for(path: &Path) -> Option<Arc<HashMap<String, (String, String)>>> 
     cache.push(CachedIndex {
         path: path.to_path_buf(),
         size,
-        resources: resources.clone(),
+        resources,
     });
-
-    Some(resources)
 }
 
-fn read_entry(path: &Path, name: &str) -> Option<Vec<u8>> {
-    let size = std::fs::metadata(path).ok()?.len();
-
+fn read_entry(path: &Path, size: u64, name: &str) -> Option<Vec<u8>> {
     if size > MAX_CACHED_BYTES {
         let mut archive = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
 
         return content_of(&mut archive, name);
     }
 
-    let bytes = book_bytes(path)?;
-    let mut archive = zip::ZipArchive::new(Cursor::new(&bytes[..])).ok()?;
+    let (_, archive) = cached_book(path, size)?;
+    let archive = archive?;
+    let mut guard = archive
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-    content_of(&mut archive, name)
+    content_of(&mut guard, name)
 }
 
 fn content_of<R: std::io::Read + std::io::Seek>(

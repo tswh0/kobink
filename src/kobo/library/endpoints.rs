@@ -65,7 +65,10 @@ async fn handle_state(
         return StatusCode::NOT_FOUND.into_response();
     };
 
-    let states = progress::load(&library_path, &book_id)
+    let states = tokio::task::spawn_blocking(move || progress::load(&library_path, &book_id))
+        .await
+        .ok()
+        .flatten()
         .map(|progress| ReadingState::new(id, &progress))
         .into_iter()
         .collect();
@@ -114,36 +117,52 @@ async fn handle_book_state(
 
     let percent = number("/CurrentBookmark/ProgressPercent").unwrap_or_default();
     let chapter = text("/CurrentBookmark/Location/Source").to_string();
+    let chapter_percent = number("/CurrentBookmark/ContentSourceProgressPercent");
     let span = text("/CurrentBookmark/Location/Value").to_string();
-    let status = text("/StatusInfo/Status");
+    let status = text("/StatusInfo/Status").to_string();
 
-    let stored = progress::load(&library_path, &book_id);
-    let fallback = stored.clone().unwrap_or_default();
+    let log_chapter = chapter.clone();
+    let log_span = span.clone();
+    let wanted_id = book_id.clone();
+    let saved = tokio::task::spawn_blocking(move || {
+        progress::update(&library_path, &wanted_id, |stored| {
+            let fallback = stored.clone().unwrap_or_default();
+            let incoming = progress::Progress {
+                percent,
+                chapter: if chapter.is_empty() {
+                    fallback.chapter
+                } else {
+                    chapter
+                },
+                chapter_percent: chapter_percent.unwrap_or(fallback.chapter_percent),
+                status,
+                span: if span.is_empty() {
+                    fallback.span
+                } else {
+                    span
+                },
+                ..Default::default()
+            };
 
-    let incoming = progress::Progress {
-        percent,
-        chapter: if chapter.is_empty() {
-            fallback.chapter.clone()
-        } else {
-            chapter.clone()
-        },
-        chapter_percent: number("/CurrentBookmark/ContentSourceProgressPercent")
-            .unwrap_or(fallback.chapter_percent),
-        status: status.to_string(),
-        span: if span.is_empty() {
-            fallback.span.clone()
-        } else {
-            span.clone()
-        },
-        ..Default::default()
-    };
+            progress::merge(stored, incoming)
+        })
+    })
+    .await;
 
-    let mut progress = progress::merge(stored, incoming);
-
-    if let Err(error) = progress::save(&library_path, &book_id, &mut progress) {
-        warn!("cannot store the reading state of {book_id}: {error}");
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    match saved {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            warn!("cannot store the reading state of {book_id}: {error}");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        Err(error) => {
+            warn!("cannot store the reading state of {book_id}: {error}");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
     }
+
+    let chapter = log_chapter;
+    let span = log_span;
 
     info!(
         "reading state from the device: {book_id} {percent:.1}% {chapter}{}",
@@ -205,7 +224,7 @@ async fn handle_delete(
         }
     }
 
-    progress::remove(&library_path, &book_id);
+    let _ = tokio::task::spawn_blocking(move || progress::remove(&library_path, &book_id)).await;
 
     refresh(library).await;
     StatusCode::NO_CONTENT.into_response()
@@ -234,9 +253,20 @@ async fn handle_sync(
         .and_then(|value| value.to_str().ok())
         .and_then(SyncToken::decode);
 
+    let compressed = accepts_gzip(&headers);
     let (body, encoded) = match known {
         Some(token) if token.current(version, state) => (Bytes::from_static(b"[]"), false),
-        _ => sync_body(version, state, &books, &library_path, accepts_gzip(&headers)),
+        _ => {
+            if let Some(hit) = cached_sync(version, state, compressed) {
+                hit
+            } else {
+                tokio::task::spawn_blocking(move || {
+                    sync_body(version, state, &books, &library_path, compressed)
+                })
+                .await
+                .unwrap_or_else(|_| (Bytes::from_static(b"[]"), false))
+            }
+        }
     };
 
     let mut response_headers = HeaderMap::new();
@@ -270,6 +300,22 @@ fn gzip(data: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap_or_default()
 }
 
+fn cached_sync(version: u64, state: u64, compressed: bool) -> Option<(Bytes, bool)> {
+    let cache = SYNC_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let cached = cache
+        .as_ref()
+        .filter(|cached| cached.version == version && cached.state == state)?;
+
+    Some(if compressed {
+        (cached.gzip.clone(), true)
+    } else {
+        (cached.json.clone(), false)
+    })
+}
+
 fn sync_body(
     version: u64,
     state: u64,
@@ -277,24 +323,11 @@ fn sync_body(
     library_path: &str,
     compressed: bool,
 ) -> (Bytes, bool) {
-    {
-        let cache = SYNC_CACHE
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-        if let Some(cached) = cache
-            .as_ref()
-            .filter(|cached| cached.version == version && cached.state == state)
-        {
-            return if compressed {
-                (cached.gzip.clone(), true)
-            } else {
-                (cached.json.clone(), false)
-            };
-        }
+    if let Some(hit) = cached_sync(version, state, compressed) {
+        return hit;
     }
 
-    let states = progress::all(library_path);
+    let states = progress::snapshot(library_path);
 
     let events: Vec<SyncEvent> = books
         .iter()

@@ -66,6 +66,9 @@ async function start() {
   }
 
   current = { ...current, ...manifest.progress };
+  if (current.status === 'ReadyToRead' || current.status === 'Finished') {
+    current.status = 'Reading';
+  }
   document.body.classList.toggle('fixed', manifest.layout === 'fixed');
   buildToc();
   setupOffline();
@@ -101,7 +104,7 @@ function readFrame(fraction) {
   if (!doc) return;
 
   typeset(doc);
-  const target = fraction ? Math.round(fraction * (pages - 1)) : 0;
+  const target = fraction ? Math.min(pages - 1, Math.floor(fraction * pages)) : 0;
   go(target);
   watchLinks(doc);
 
@@ -354,7 +357,7 @@ function save() {
     keepalive: true,
   })
     .then((response) => {
-      if (response.ok || response.status === 404) {
+      if (response.ok) {
         const pending = read(QUEUE_KEY, {});
 
         if (pending[book]) {
@@ -387,7 +390,7 @@ function flush() {
       keepalive: true,
     })
       .then((response) => {
-        if (!response.ok && response.status !== 404) return;
+        if (!response.ok) return;
 
         const rest = read(QUEUE_KEY, {});
         delete rest[id];
@@ -801,7 +804,7 @@ function reflow() {
 
     const fraction = pages > 1 ? page / pages : 0;
     typeset(doc);
-    go(Math.round(fraction * (pages - 1)));
+    go(Math.min(pages - 1, Math.floor(fraction * pages)));
   }, 180);
 }
 
