@@ -1,5 +1,7 @@
 const book = document.body.dataset.book;
+const bar = document.querySelector('.reader-bar');
 const stage = document.getElementById('stage');
+const railBar = document.querySelector('.reader-rail');
 const frame = document.getElementById('page');
 const plate = document.getElementById('plate');
 const rail = document.querySelector('#rail i');
@@ -10,6 +12,7 @@ const tocClose = document.querySelector('.reader-toc-close');
 const scrim = document.querySelector('.reader-scrim');
 const wait = document.getElementById('wait');
 const retry = document.getElementById('retry');
+const endHint = document.getElementById('end');
 const offlineButton = document.getElementById('offline');
 const offlinePanel = document.getElementById('offline-panel');
 const offlineClose = document.querySelector('.reader-offline-close');
@@ -34,6 +37,9 @@ let resizing = null;
 let waited = null;
 let painted = null;
 let saving = null;
+let panelReturn = null;
+let exitArmed = false;
+let exitTimer = null;
 let current = { percent: 0, chapter: '', chapter_percent: 0, page: 0, status: 'Reading' };
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
@@ -113,10 +119,11 @@ function readFrame(fraction) {
   });
 
   swipe(doc);
+  doc.addEventListener('keydown', onKey);
 
   doc.addEventListener('click', (event) => {
     if (event.target.closest('a') || String(doc.getSelection())) return;
-    next();
+    toggleHud();
   });
 }
 
@@ -152,6 +159,7 @@ function typeset(doc) {
     h1, h2, h3, h4 { line-height: 1.25; text-align: start; break-after: avoid; }
     a { color: inherit; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); }
     ::selection { background: rgb(231 183 92 / 0.4); }
+    @media (prefers-reduced-motion: reduce) { body { transition: none; } }
   `;
   (doc.head || doc.body).append(style);
   pages = Math.max(1, Math.round((doc.body.scrollWidth + GAP) / pitch));
@@ -166,24 +174,63 @@ function go(target) {
   report();
 }
 
-function next() {
-  if (manifest.layout === 'fixed') {
-    if (page < pages - 1) {
-      page += 1;
-      paint();
-    }
-
-    return;
-  }
-
-  if (page < pages - 1) return go(page + 1);
-  if (index < manifest.chapters.length - 1) {
-    index += 1;
-    return openChapter(0);
+function disarmExit() {
+  clearTimeout(exitTimer);
+  exitTimer = null;
+  exitArmed = false;
+  if (endHint) {
+    endHint.classList.remove('visible');
+    endHint.textContent = '';
   }
 }
 
+function armOrExit() {
+  if (exitArmed) {
+    disarmExit();
+    save();
+    location.href = '/';
+    return;
+  }
+
+  exitArmed = true;
+  setHud(true);
+  if (endHint) {
+    endHint.textContent = 'End of book · next again to exit';
+    endHint.classList.add('visible');
+  }
+  clearTimeout(exitTimer);
+  exitTimer = setTimeout(disarmExit, 4000);
+}
+
+function next() {
+  if (!manifest) return;
+  if (manifest.layout === 'fixed') {
+    if (page < pages - 1) {
+      disarmExit();
+      page += 1;
+      paint();
+      return;
+    }
+
+    return armOrExit();
+  }
+
+  if (page < pages - 1) {
+    disarmExit();
+    return go(page + 1);
+  }
+  if (index < manifest.chapters.length - 1) {
+    disarmExit();
+    index += 1;
+    return openChapter(0);
+  }
+
+  armOrExit();
+}
+
 function prev() {
+  if (!manifest) return;
+  disarmExit();
   if (manifest.layout === 'fixed') {
     if (page > 0) {
       page -= 1;
@@ -300,6 +347,7 @@ function loaded() {
 }
 
 function showRetry(message) {
+  setHud(true);
   retry.textContent = message;
   retry.hidden = false;
   plate.hidden = true;
@@ -531,21 +579,63 @@ function workerReady() {
   ]).catch(() => null);
 }
 
-function openOffline() {
-  closeToc();
-  offlinePanel.hidden = false;
-  scrim.hidden = false;
-  renderPanel();
+function syncInert() {
+  const panelOpen = !toc.hidden || !offlinePanel.hidden;
+  const hudHidden = document.body.classList.contains('hud-hidden');
+  stage.inert = panelOpen;
+  if (bar) bar.inert = panelOpen || hudHidden;
+  if (railBar) railBar.inert = panelOpen || hudHidden;
 }
 
-function closeOffline() {
+function setHud(visible) {
+  const hidden = !visible;
+  if (hidden && ((bar && bar.contains(document.activeElement)) || (railBar && railBar.contains(document.activeElement)))) {
+    document.activeElement.blur();
+  }
+  document.body.classList.toggle('hud-hidden', hidden);
+  syncInert();
+}
+
+function toggleHud() {
+  setHud(document.body.classList.contains('hud-hidden'));
+}
+
+function openOffline() {
+  disarmExit();
+  setHud(true);
+  closeToc(false);
+  panelReturn = offlineButton;
+  offlinePanel.hidden = false;
+  scrim.hidden = false;
+  syncInert();
+  renderPanel();
+  offlineClose.focus();
+}
+
+function closeOffline(restore = false) {
   offlinePanel.hidden = true;
+  if (toc.hidden) {
+    scrim.hidden = true;
+    syncInert();
+  }
+  if (restore && panelReturn) {
+    const target = panelReturn;
+    panelReturn = null;
+    target.focus();
+  }
 }
 
 function closePanels() {
-  closeToc();
-  closeOffline();
+  const hadOpen = !toc.hidden || !offlinePanel.hidden;
+  closeToc(false);
+  closeOffline(false);
   scrim.hidden = true;
+  syncInert();
+  if (hadOpen && panelReturn) {
+    const target = panelReturn;
+    panelReturn = null;
+    target.focus();
+  }
 }
 
 function buildToc() {
@@ -590,24 +680,39 @@ function highlight() {
 function toggleToc() {
   const open = toc.hidden;
 
-  if (open) closeOffline();
-
-  toc.hidden = !open;
-  scrim.hidden = !open;
-  tocButton.setAttribute('aria-expanded', String(open));
-
-  if (open) {
-    requestAnimationFrame(() => {
-      const here = toc.querySelector('button.current');
-      if (here) here.scrollIntoView({ block: 'center' });
-    });
+  if (!open) {
+    closeToc(true);
+    return;
   }
+
+  disarmExit();
+  setHud(true);
+  closeOffline(false);
+  panelReturn = tocButton;
+  toc.hidden = false;
+  scrim.hidden = false;
+  syncInert();
+  tocButton.setAttribute('aria-expanded', 'true');
+
+  requestAnimationFrame(() => {
+    const here = toc.querySelector('button.current');
+    if (here) here.scrollIntoView({ block: 'center' });
+    (here || tocClose).focus();
+  });
 }
 
-function closeToc() {
+function closeToc(restore = false) {
   toc.hidden = true;
-  scrim.hidden = true;
   tocButton.setAttribute('aria-expanded', 'false');
+  if (offlinePanel.hidden) {
+    scrim.hidden = true;
+    syncInert();
+  }
+  if (restore && panelReturn) {
+    const target = panelReturn;
+    panelReturn = null;
+    target.focus();
+  }
 }
 
 function resolve(base, href) {
@@ -662,9 +767,10 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', reflow);
 document.querySelector('.reader-next').addEventListener('click', next);
 document.querySelector('.reader-prev').addEventListener('click', prev);
 tocButton.addEventListener('click', toggleToc);
-tocClose.addEventListener('click', closeToc);
+tocClose.addEventListener('click', () => closeToc(true));
 offlineClose.addEventListener('click', closePanels);
 scrim.addEventListener('click', closePanels);
+plate.addEventListener('click', toggleHud);
 plate.addEventListener('load', loaded);
 plate.addEventListener('error', () => {
   loaded();
@@ -753,7 +859,15 @@ if ('serviceWorker' in navigator) {
   });
 }
 
-addEventListener('keydown', (event) => {
+function onKey(event) {
+  if (event.key === 'Escape') {
+    disarmExit();
+    closePanels();
+    return;
+  }
+
+  if (!toc.hidden || !offlinePanel.hidden) return;
+
   if (event.key === 'ArrowRight' || event.key === ' ' || event.key === 'PageDown') {
     event.preventDefault();
     next();
@@ -763,9 +877,9 @@ addEventListener('keydown', (event) => {
     event.preventDefault();
     prev();
   }
+}
 
-  if (event.key === 'Escape') closePanels();
-});
+addEventListener('keydown', onKey);
 
 addEventListener('online', () => {
   flush();

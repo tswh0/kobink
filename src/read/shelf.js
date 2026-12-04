@@ -26,6 +26,29 @@ document.querySelectorAll('.book img').forEach((image) => {
   image.addEventListener('error', drop, { once: true });
 });
 
+let armed = null;
+let disarmTimer = null;
+
+function disarm() {
+  clearTimeout(disarmTimer);
+  disarmTimer = null;
+  if (!armed) return;
+  delete armed.dataset.confirm;
+  if (armed.dataset.label) {
+    armed.setAttribute('aria-label', armed.dataset.label);
+    armed.title = armed.dataset.label;
+  }
+  armed = null;
+}
+
+document.addEventListener('click', (event) => {
+  if (armed && !event.target.closest('.cover-action')) disarm();
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') disarm();
+});
+
 document.querySelector('.shelf-grid')?.addEventListener('click', (event) => {
   const button = event.target.closest('.cover-action');
   if (!button || button.disabled) return;
@@ -38,6 +61,18 @@ document.querySelector('.shelf-grid')?.addEventListener('click', (event) => {
   if (!id) return;
 
   const action = button.dataset.action;
+  if (action === 'unread' && button.dataset.confirm !== 'true') {
+    disarm();
+    button.dataset.label = button.dataset.label || button.getAttribute('aria-label') || 'Mark as unread';
+    button.dataset.confirm = 'true';
+    button.setAttribute('aria-label', 'Tap again to mark unread');
+    button.title = 'Tap again to mark unread';
+    armed = button;
+    disarmTimer = setTimeout(disarm, 3000);
+    return;
+  }
+
+  disarm();
   const body =
     action === 'read'
       ? { percent: 100, chapter: '', chapter_percent: 100, page: 0, status: 'Finished' }
