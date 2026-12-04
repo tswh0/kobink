@@ -514,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "kobink"
-version = "1.7.6"
+version = "1.7.7"
 dependencies = [
  "axum",
  "base64",
