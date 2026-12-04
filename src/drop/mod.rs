@@ -9,7 +9,7 @@ use std::{
 
 use axum::{
     extract::{multipart::Field, DefaultBodyLimit, Form, Multipart, Query, State},
-    http::{header, HeaderMap},
+    http::{header, HeaderMap, Uri},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
     Router,
@@ -395,16 +395,33 @@ async fn app_js() -> Response {
     asset(APP_JS.as_bytes(), "text/javascript; charset=utf-8")
 }
 
-async fn icon() -> Response {
-    asset(ICON, "image/x-icon")
+async fn icon(uri: Uri) -> Response {
+    icon_asset(ICON, "image/x-icon", uri.query().is_some())
 }
 
-async fn icon_small() -> Response {
-    asset(ICON_SMALL, "image/png")
+async fn icon_small(uri: Uri) -> Response {
+    icon_asset(ICON_SMALL, "image/png", uri.query().is_some())
 }
 
-async fn icon_touch() -> Response {
-    asset(ICON_TOUCH, "image/png")
+async fn icon_touch(uri: Uri) -> Response {
+    icon_asset(ICON_TOUCH, "image/png", uri.query().is_some())
+}
+
+fn icon_asset(bytes: &'static [u8], content_type: &'static str, versioned: bool) -> Response {
+    let cache = if versioned {
+        "public, max-age=31536000, immutable"
+    } else {
+        "public, max-age=86400"
+    };
+
+    (
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, cache),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 fn asset(bytes: &'static [u8], content_type: &'static str) -> Response {

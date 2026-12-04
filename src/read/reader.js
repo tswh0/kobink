@@ -141,7 +141,7 @@ function typeset(doc) {
   style.id = 'kobink-typeset';
   style.textContent = `
     html {
-      height: ${height}px; overflow: hidden;
+      height: ${height}px; overflow: hidden; cursor: pointer;
       color-scheme: light dark; background: ${theme.backgroundColor}; color: ${theme.color};
     }
     body {
@@ -150,7 +150,7 @@ function typeset(doc) {
       font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
       font-size: 1.05rem; line-height: 1.62; hyphens: auto;
       text-align: ${narrow ? 'start' : 'justify'}; text-indent: 0;
-      background: transparent; color: inherit; overflow: visible;
+      background: transparent; color: inherit; overflow: visible; cursor: pointer;
       transition: transform .18s cubic-bezier(.2,.7,.3,1);
     }
     img, svg, video, table { max-width: 100%; }

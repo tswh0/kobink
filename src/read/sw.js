@@ -1,12 +1,12 @@
-const SHELL = "kobink-shell-v7";
+const SHELL = "kobink-shell-v8";
 const BOOK = "kobink-book-";
 const PRECACHE = [
   "/offline",
-  "/icon-192.png",
-  "/icon-512.png",
-  "/icon-maskable-512.png",
-  "/apple-touch-icon.png",
-  "/favicon.ico",
+  "/icon-192.png?v=2",
+  "/icon-512.png?v=2",
+  "/icon-maskable-512.png?v=2",
+  "/apple-touch-icon.png?v=2",
+  "/favicon.ico?v=2",
 ];
 const STATIC = [
   "/style.css",
