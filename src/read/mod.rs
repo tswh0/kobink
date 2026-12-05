@@ -1,6 +1,5 @@
 use std::{
-    cmp::Ordering,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::{Cursor, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -201,112 +200,252 @@ async fn shelf(
     page.into_response(headers)
 }
 
-fn build_shelf(library_path: &str, books: &[Book], library_version: u64, generation: u64) -> ShelfPage {
-    let states = progress::snapshot(library_path);
+const READ_ICON: &str = r#"<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.5 6.4 11.7 12.8 4.6"/></svg>"#;
+const UNREAD_ICON: &str = r#"<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6.5a4.8 4.8 0 1 1 1 5.2"/><path d="M3.5 3.3v3.2h3.2"/></svg>"#;
 
-    let active = |state: Option<&Progress>| {
-        state.is_some_and(|progress| {
-            progress.percent > 0.0
-                && progress.status != "Finished"
-                && progress.status != "ReadyToRead"
-        })
-    };
+fn is_finished(state: Option<&Progress>) -> bool {
+    state.is_some_and(|progress| {
+        progress.status != "ReadyToRead"
+            && (progress.status == "Finished" || progress.percent >= 99.5)
+    })
+}
 
-    let reading = states.values().filter(|progress| active(Some(progress))).count();
+fn is_active(state: Option<&Progress>) -> bool {
+    state.is_some_and(|progress| {
+        progress.percent > 0.0
+            && progress.status != "Finished"
+            && progress.status != "ReadyToRead"
+    })
+}
 
-    let mut order: Vec<(&Book, Option<&Progress>)> = books
-        .iter()
-        .map(|book| (book, states.get(&book.id.to_string())))
-        .collect();
-    order.sort_by(|(left, left_state), (right, right_state)| {
-        match (active(*left_state), active(*right_state)) {
-            (true, true) => {
-                let left_stamp = left_state.map(|state| state.updated).unwrap_or_default();
-                let right_stamp = right_state.map(|state| state.updated).unwrap_or_default();
+enum ShelfItem<'a> {
+    Book(&'a Book, Option<&'a Progress>),
+    Stack {
+        series: String,
+        author: String,
+        books: Vec<(&'a Book, Option<&'a Progress>)>,
+    },
+}
 
-                right_stamp
-                    .cmp(&left_stamp)
-                    .then_with(|| left.title.cmp(&right.title))
-            }
-            (true, false) => Ordering::Less,
-            (false, true) => Ordering::Greater,
-            (false, false) => left.title.cmp(&right.title),
+fn group_shelf<'a>(
+    books: &'a [Book],
+    states: &'a HashMap<String, Progress>,
+) -> Vec<ShelfItem<'a>> {
+    let mut active_books: Vec<(&Book, Option<&Progress>)> = Vec::new();
+    let mut manga_groups: BTreeMap<String, Vec<(&Book, Option<&Progress>)>> = BTreeMap::new();
+    let mut rest: Vec<ShelfItem<'a>> = Vec::new();
+
+    for book in books {
+        let state = states.get(&book.id.to_string());
+        if !is_finished(state) && is_active(state) {
+            active_books.push((book, state));
+            continue;
         }
+        if book.fixed_layout {
+            if let Some(series) = &book.series {
+                let key = series.name.trim().to_lowercase();
+                if !key.is_empty() {
+                    manga_groups.entry(key).or_default().push((book, state));
+                    continue;
+                }
+            }
+        }
+        rest.push(ShelfItem::Book(book, state));
+    }
+
+    active_books.sort_by(|(left, left_state), (right, right_state)| {
+        let left_stamp = left_state.map(|state| state.updated).unwrap_or_default();
+        let right_stamp = right_state.map(|state| state.updated).unwrap_or_default();
+        right_stamp
+            .cmp(&left_stamp)
+            .then_with(|| left.title.cmp(&right.title))
     });
 
+    for (_, mut group) in manga_groups {
+        group.sort_by(|(left, _), (right, _)| {
+            let ln = left.series.as_ref().map(|s| s.number).unwrap_or(0.0);
+            let rn = right.series.as_ref().map(|s| s.number).unwrap_or(0.0);
+            ln.total_cmp(&rn).then_with(|| left.title.cmp(&right.title))
+        });
+        if group.len() >= 2 {
+            let series = group[0]
+                .0
+                .series
+                .as_ref()
+                .map(|s| s.name.trim().to_string())
+                .unwrap_or_default();
+            let author = group
+                .iter()
+                .find_map(|(book, _)| {
+                    let trimmed = book.author.trim();
+                    (!trimmed.is_empty()).then(|| book.author.clone())
+                })
+                .unwrap_or_default();
+            rest.push(ShelfItem::Stack {
+                series,
+                author,
+                books: group,
+            });
+        } else if let Some((book, state)) = group.pop() {
+            rest.push(ShelfItem::Book(book, state));
+        }
+    }
+
+    rest.sort_by(|left, right| {
+        let left_name = match left {
+            ShelfItem::Book(book, _) => book.title.as_str(),
+            ShelfItem::Stack { series, .. } => series.as_str(),
+        };
+        let right_name = match right {
+            ShelfItem::Book(book, _) => book.title.as_str(),
+            ShelfItem::Stack { series, .. } => series.as_str(),
+        };
+        left_name
+            .to_lowercase()
+            .cmp(&right_name.to_lowercase())
+            .then_with(|| left_name.cmp(right_name))
+    });
+
+    let mut items = Vec::with_capacity(active_books.len() + rest.len());
+    for (book, state) in active_books {
+        items.push(ShelfItem::Book(book, state));
+    }
+    items.extend(rest);
+    items
+}
+
+fn author_markup(author: &str) -> String {
+    if author.trim().is_empty() {
+        String::from(r#"<span class="by" aria-hidden="true"></span>"#)
+    } else {
+        let escaped = escape(author);
+        format!(
+            r#"<button class="by" type="button" data-author="{escaped}" aria-label="Search books by {escaped}">{escaped}</button>"#
+        )
+    }
+}
+
+fn render_book_item(book: &Book, state: Option<&Progress>, key: &str) -> String {
+    let percent = state.map(|state| state.percent).unwrap_or_default();
+    let finished = is_finished(state);
+    let in_progress = !finished && is_active(state);
+    let cover = format!("/{key}/{}/{}/{}/false/image.jpg", book.id, THUMB.0, THUMB.1);
+    let crisp = format!("/{key}/{}/{}/{}/false/image.jpg", book.id, COVER.0, COVER.1);
+
+    let meter = if finished {
+        r#"<progress max="100" value="100.0"></progress><span>Finished</span>"#.to_string()
+    } else if in_progress {
+        format!(
+            r#"<progress max="100" value="{percent:.1}"></progress><span>{percent:.0}%</span>"#
+        )
+    } else {
+        String::new()
+    };
+
+    let actions = if in_progress {
+        format!(
+            r#"<div class="cover-actions"><button class="cover-action" type="button" data-action="read" aria-label="Mark as read" title="Mark as read">{READ_ICON}</button><button class="cover-action" type="button" data-action="unread" aria-label="Mark as unread" title="Mark as unread">{UNREAD_ICON}</button></div>"#
+        )
+    } else if finished {
+        format!(
+            r#"<div class="cover-actions"><button class="cover-action" type="button" data-action="unread" aria-label="Mark as unread" title="Mark as unread">{UNREAD_ICON}</button></div>"#
+        )
+    } else {
+        String::new()
+    };
+
+    let series = book
+        .series
+        .as_ref()
+        .map(|series| format!(r#" data-series="{}""#, escape(&series.name)))
+        .unwrap_or_default();
+
+    format!(
+        r#"<li class="book" data-book="{id}"{series}><div class="cover-box"><div class="cover" data-initials="{initials}"><img src="{cover}" srcset="{cover} 1x, {crisp} 2x" alt="" loading="lazy" decoding="async"></div>{actions}</div><a class="book-link" href="/read/{id}"><span class="name">{title}</span></a>{author}<span class="read-line">{meter}</span></li>"#,
+        id = book.id,
+        series = series,
+        initials = escape(&initials(&book.title)),
+        cover = cover,
+        crisp = crisp,
+        actions = actions,
+        title = escape(&book.title),
+        author = author_markup(&book.author),
+        meter = meter,
+    )
+}
+
+fn build_shelf(library_path: &str, books: &[Book], library_version: u64, generation: u64) -> ShelfPage {
+    let states = progress::snapshot(library_path);
+    let reading = states
+        .values()
+        .filter(|progress| !is_finished(Some(progress)) && is_active(Some(progress)))
+        .count();
+
+    let items = group_shelf(books, &states);
     let mut markup = String::new();
     let key = api_key();
 
-    const READ_ICON: &str = r#"<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.5 6.4 11.7 12.8 4.6"/></svg>"#;
-    const UNREAD_ICON: &str = r#"<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6.5a4.8 4.8 0 1 1 1 5.2"/><path d="M3.5 3.3v3.2h3.2"/></svg>"#;
+    for item in &items {
+        match item {
+            ShelfItem::Book(book, state) => {
+                markup.push_str(&render_book_item(book, *state, key));
+                markup.push('\n');
+            }
+            ShelfItem::Stack {
+                series,
+                author,
+                books,
+            } => {
+                let total = books.len();
+                let done = books
+                    .iter()
+                    .filter(|(_, state)| is_finished(*state))
+                    .count();
+                let (top_book, _) = books
+                    .iter()
+                    .find(|(_, state)| !is_finished(*state))
+                    .unwrap_or(&books[0]);
+                let cover = format!(
+                    "/{key}/{}/{}/{}/false/image.jpg",
+                    top_book.id, THUMB.0, THUMB.1
+                );
+                let crisp = format!(
+                    "/{key}/{}/{}/{}/false/image.jpg",
+                    top_book.id, COVER.0, COVER.1
+                );
+                let meter = if done == total {
+                    r#"<progress max="100" value="100.0"></progress><span>Finished</span>"#
+                        .to_string()
+                } else if done > 0 {
+                    let pct = (done as f64 / total as f64) * 100.0;
+                    format!(
+                        r#"<progress max="100" value="{pct:.1}"></progress><span>{done}/{total} read</span>"#
+                    )
+                } else {
+                    String::new()
+                };
 
-    for (book, state) in &order {
-        let state = *state;
-        let percent = state.map(|state| state.percent).unwrap_or_default();
-        let finished = state.is_some_and(|progress| {
-            progress.status != "ReadyToRead"
-                && (progress.status == "Finished" || progress.percent >= 99.5)
-        });
-        let in_progress = !finished && active(state);
-        let cover = format!(
-            "/{key}/{}/{}/{}/false/image.jpg",
-            book.id, THUMB.0, THUMB.1
-        );
-        let crisp = format!(
-            "/{key}/{}/{}/{}/false/image.jpg",
-            book.id, COVER.0, COVER.1
-        );
+                let mut nested = String::new();
+                for (book, state) in books {
+                    nested.push_str(&render_book_item(book, *state, key));
+                }
 
-        let meter = if finished {
-            r#"<progress max="100" value="100.0"></progress><span>Finished</span>"#.to_string()
-        } else if in_progress {
-            format!(
-                r#"<progress max="100" value="{percent:.1}"></progress><span>{percent:.0}%</span>"#
-            )
-        } else {
-            String::new()
-        };
-
-        let actions = if in_progress {
-            format!(
-                r#"<div class="cover-actions"><button class="cover-action" type="button" data-action="read" aria-label="Mark as read" title="Mark as read">{READ_ICON}</button><button class="cover-action" type="button" data-action="unread" aria-label="Mark as unread" title="Mark as unread">{UNREAD_ICON}</button></div>"#
-            )
-        } else if finished {
-            format!(
-                r#"<div class="cover-actions"><button class="cover-action" type="button" data-action="unread" aria-label="Mark as unread" title="Mark as unread">{UNREAD_ICON}</button></div>"#
-            )
-        } else {
-            String::new()
-        };
-
-        let series = book
-            .series
-            .as_ref()
-            .map(|series| format!(r#" data-series="{}""#, escape(&series.name)))
-            .unwrap_or_default();
-
-        let author = if book.author.trim().is_empty() {
-            String::from(r#"<span class="by" aria-hidden="true"></span>"#)
-        } else {
-            let escaped = escape(&book.author);
-            format!(
-                r#"<button class="by" type="button" data-author="{escaped}" aria-label="Search books by {escaped}">{escaped}</button>"#
-            )
-        };
-
-        markup.push_str(&format!(
-            r#"<li class="book" data-book="{id}"{series}><div class="cover-box"><div class="cover" data-initials="{initials}"><img src="{cover}" srcset="{cover} 1x, {crisp} 2x" alt="" loading="lazy" decoding="async"></div>{actions}</div><a class="book-link" href="/read/{id}"><span class="name">{title}</span></a>{author}<span class="read-line">{meter}</span></li>"#,
-            id = book.id,
-            series = series,
-            initials = escape(&initials(&book.title)),
-            cover = cover,
-            crisp = crisp,
-            actions = actions,
-            title = escape(&book.title),
-            author = author,
-            meter = meter,
-        ));
-        markup.push('\n');
+                let series_esc = escape(series);
+                markup.push_str(&format!(
+                    r#"<li class="book stack" data-stack="{series_esc}" data-count="{total}" data-done="{done}"><div class="cover-box"><div class="cover" data-initials="{initials}"><img src="{cover}" srcset="{cover} 1x, {crisp} 2x" alt="" loading="lazy" decoding="async"></div><span class="stack-count" aria-hidden="true">{total} vols</span></div><button class="book-link stack-trigger" type="button" aria-haspopup="dialog" aria-label="Open {series_esc}, {total} volumes"><span class="name">{series_esc}</span></button>{author}<span class="read-line">{meter}</span><template class="stack-books">{nested}</template></li>"#,
+                    series_esc = series_esc,
+                    total = total,
+                    done = done,
+                    initials = escape(&initials(series)),
+                    cover = cover,
+                    crisp = crisp,
+                    author = author_markup(author),
+                    meter = meter,
+                    nested = nested,
+                ));
+                markup.push('\n');
+            }
+        }
     }
 
     let lede = if reading > 0 {
@@ -1069,4 +1208,73 @@ fn read_with_epub(bytes: &[u8], wanted: &str) -> Option<(Vec<u8>, String)> {
         .or_else(|| doc.get_resource_by_path(decode(&path.to_string_lossy())))?;
 
     Some((content, mime))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::models::BookSeries;
+    use uuid::Uuid;
+
+    fn sample(title: &str, fixed: bool, series: Option<(&str, f64)>) -> Book {
+        Book {
+            id: Uuid::new_v4(),
+            title: title.to_string(),
+            author: "Author".to_string(),
+            description: String::new(),
+            path: PathBuf::from(format!("{title}.epub")),
+            size: 1,
+            modified: None,
+            fixed_layout: fixed,
+            is_kepub: true,
+            series: series.and_then(|(n, num)| BookSeries::new(n, num)),
+        }
+    }
+
+    #[test]
+    fn stacks_manga_series_and_pulls_out_active_volume() {
+        let b1 = sample("Blame 01", true, Some(("Blame!", 1.0)));
+        let b2 = sample("Blame 02", true, Some(("Blame!", 2.0)));
+        let b3 = sample("Blame 03", true, Some(("Blame!", 3.0)));
+        let novel1 = sample("Dune 1", false, Some(("Dune", 1.0)));
+        let novel2 = sample("Dune 2", false, Some(("Dune", 2.0)));
+        let pair1 = sample("Duo 1", true, Some(("Duo", 1.0)));
+        let pair2 = sample("Duo 2", true, Some(("Duo", 2.0)));
+
+        let mut states = HashMap::new();
+        states.insert(
+            b2.id.to_string(),
+            Progress {
+                percent: 42.0,
+                status: "Reading".to_string(),
+                updated: 200,
+                ..Progress::default()
+            },
+        );
+        states.insert(
+            pair1.id.to_string(),
+            Progress {
+                percent: 15.0,
+                status: "Reading".to_string(),
+                updated: 100,
+                ..Progress::default()
+            },
+        );
+
+        let books = vec![b3.clone(), b1.clone(), b2.clone(), novel1, novel2, pair1.clone(), pair2.clone()];
+        let items = group_shelf(&books, &states);
+
+        assert!(matches!(items[0], ShelfItem::Book(b, _) if b.id == b2.id));
+        assert!(matches!(items[1], ShelfItem::Book(b, _) if b.id == pair1.id));
+
+        let stack = items.iter().find_map(|item| match item {
+            ShelfItem::Stack { series, books, .. } => Some((series.as_str(), books.len(), books[0].0.id, books[1].0.id)),
+            _ => None,
+        });
+        assert_eq!(stack, Some(("Blame!", 2, b1.id, b3.id)));
+
+        assert!(items.iter().any(|item| matches!(item, ShelfItem::Book(b, _) if b.id == pair2.id)));
+        let stack_count = items.iter().filter(|i| matches!(i, ShelfItem::Stack { .. })).count();
+        assert_eq!(stack_count, 1);
+    }
 }

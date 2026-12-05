@@ -4,27 +4,38 @@ try {
   offline = JSON.parse(localStorage.getItem('kobink:offline')) || {};
 } catch {}
 
-document.querySelectorAll('.book').forEach((book) => {
-  const id = book.dataset.book || (book.querySelector('a')?.getAttribute('href') || '').split('/').pop();
+function bindImages(root) {
+  root.querySelectorAll('.book img').forEach((image) => {
+    if (image.dataset.bound) return;
+    image.dataset.bound = '1';
+    const drop = () => image.remove();
 
-  if (!offline[id]) return;
+    if (image.complete && image.naturalWidth === 0) {
+      drop();
+      return;
+    }
 
-  const mark = document.createElement('span');
-  mark.className = 'offline-mark';
-  mark.textContent = 'Offline';
-  book.querySelector('.cover')?.append(mark);
-});
+    image.addEventListener('error', drop, { once: true });
+  });
+}
 
-document.querySelectorAll('.book img').forEach((image) => {
-  const drop = () => image.remove();
+function hydrateBooks(root) {
+  root.querySelectorAll('.book:not(.stack)').forEach((book) => {
+    const id =
+      book.dataset.book ||
+      (book.querySelector('a')?.getAttribute('href') || '').split('/').pop();
 
-  if (image.complete && image.naturalWidth === 0) {
-    drop();
-    return;
-  }
+    if (offline[id] && !book.querySelector('.offline-mark')) {
+      const mark = document.createElement('span');
+      mark.className = 'offline-mark';
+      mark.textContent = 'Offline';
+      book.querySelector('.cover')?.append(mark);
+    }
+  });
+  bindImages(root);
+}
 
-  image.addEventListener('error', drop, { once: true });
-});
+hydrateBooks(document);
 
 let armed = null;
 let disarmTimer = null;
@@ -49,7 +60,7 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') disarm();
 });
 
-document.querySelector('.shelf-grid')?.addEventListener('click', (event) => {
+document.addEventListener('click', (event) => {
   const button = event.target.closest('.cover-action');
   if (!button || button.disabled) return;
 
@@ -108,6 +119,58 @@ document.querySelector('.shelf-grid')?.addEventListener('click', (event) => {
     });
 });
 
+const stackDialog = document.getElementById('stack-dialog');
+const stackDialogTitle = document.getElementById('stack-dialog-title');
+const stackDialogSub = document.getElementById('stack-dialog-sub');
+const stackDialogGrid = document.getElementById('stack-dialog-grid');
+const stackDialogClose = document.getElementById('stack-dialog-close');
+let lastStackTrigger = null;
+
+if (stackDialog && stackDialogGrid) {
+  const openStack = (card, trigger) => {
+    const tpl = card.querySelector('template.stack-books');
+    if (!tpl) return;
+
+    const series = card.dataset.stack || '';
+    const count = Number(card.dataset.count || 0);
+    const done = Number(card.dataset.done || 0);
+    const author = card.querySelector('.by')?.textContent?.trim() || '';
+
+    const parts = [];
+    if (author) parts.push(author);
+    if (done > 0 && done === count) parts.push(`${count} vols · Finished`);
+    else if (done > 0) parts.push(`${done}/${count} read`);
+    else parts.push(`${count} vols`);
+
+    if (stackDialogTitle) stackDialogTitle.textContent = series;
+    if (stackDialogSub) stackDialogSub.textContent = parts.join(' · ');
+    stackDialogGrid.replaceChildren(tpl.content.cloneNode(true));
+    hydrateBooks(stackDialogGrid);
+
+    lastStackTrigger = trigger || null;
+    stackDialog.showModal();
+    stackDialogGrid.parentElement?.scrollTo(0, 0);
+  };
+
+  document.getElementById('shelf-grid')?.addEventListener('click', (event) => {
+    const trigger = event.target.closest('.stack-trigger');
+    if (!trigger) return;
+    const card = trigger.closest('.book.stack');
+    if (!card) return;
+    openStack(card, trigger);
+  });
+
+  stackDialogClose?.addEventListener('click', () => stackDialog.close());
+  stackDialog.addEventListener('click', (event) => {
+    if (event.target === stackDialog) stackDialog.close();
+  });
+  stackDialog.addEventListener('close', () => {
+    disarm();
+    if (lastStackTrigger?.isConnected) lastStackTrigger.focus();
+    lastStackTrigger = null;
+  });
+}
+
 const searchWrap = document.querySelector('.shelf-search');
 const searchInput = document.getElementById('shelf-search');
 const searchCount = document.getElementById('shelf-search-count');
@@ -124,17 +187,61 @@ if (searchInput) {
       .replace(/[\u0300-\u036f]/g, '')
       .toLowerCase();
 
-  const items = Array.from(document.querySelectorAll('.book'), (el) => ({
+  const indexBook = (el) => ({
     el,
     text: fold(
       `${el.querySelector('.name')?.textContent || ''} ${el.querySelector('.by')?.textContent || ''} ${el.dataset.series || ''}`
     ),
     visible: true,
-  }));
+  });
+
+  const grid = document.getElementById('shelf-grid');
+  const topBooks = [];
+  const stacks = [];
+  const items = [];
+
+  Array.from(grid?.children || []).forEach((el) => {
+    if (el.classList.contains('stack')) {
+      const tpl = el.querySelector('template.stack-books');
+      const frag = tpl ? tpl.content.cloneNode(true) : document.createDocumentFragment();
+      hydrateBooks(frag);
+      const vols = Array.from(frag.children);
+      stacks.push({ card: el, vols });
+      vols.forEach((vol) => items.push(indexBook(vol)));
+    } else if (el.classList.contains('book')) {
+      topBooks.push(el);
+      items.push(indexBook(el));
+    }
+  });
 
   if (items.length === 0) {
     if (searchWrap) searchWrap.hidden = true;
   } else {
+    let flattened = false;
+
+    const setFlattened = (next) => {
+      if (flattened === next) return;
+      flattened = next;
+      if (next) {
+        stacks.forEach(({ card, vols }) => {
+          card.hidden = true;
+          card.after(...vols);
+        });
+      } else {
+        stacks.forEach(({ card, vols }) => {
+          vols.forEach((vol) => vol.remove());
+          card.hidden = false;
+        });
+        topBooks.forEach((el) => {
+          el.hidden = false;
+        });
+        items.forEach((item) => {
+          item.visible = true;
+          item.el.hidden = false;
+        });
+      }
+    };
+
     let urlTimer = null;
     const flushUrl = () => {
       clearTimeout(urlTimer);
@@ -161,22 +268,28 @@ if (searchInput) {
       const raw = searchInput.value;
       const query = fold(raw).trim();
       const terms = query ? query.split(/\s+/) : [];
-      let shown = 0;
+      let shown = items.length;
 
-      for (let i = 0; i < items.length; i += 1) {
-        const item = items[i];
-        let match = true;
-        for (let j = 0; j < terms.length; j += 1) {
-          if (!item.text.includes(terms[j])) {
-            match = false;
-            break;
+      if (terms.length > 0) {
+        setFlattened(true);
+        shown = 0;
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i];
+          let match = true;
+          for (let j = 0; j < terms.length; j += 1) {
+            if (!item.text.includes(terms[j])) {
+              match = false;
+              break;
+            }
+          }
+          if (match) shown += 1;
+          if (item.visible !== match) {
+            item.visible = match;
+            item.el.hidden = !match;
           }
         }
-        if (match) shown += 1;
-        if (item.visible !== match) {
-          item.visible = match;
-          item.el.hidden = !match;
-        }
+      } else {
+        setFlattened(false);
       }
 
       if (armed && armed.closest('.book')?.hidden) disarm();
@@ -218,7 +331,7 @@ if (searchInput) {
         if (window.matchMedia('(pointer: coarse)').matches) {
           searchInput.blur();
         } else {
-          const first = document.querySelector('.book:not([hidden]) .book-link');
+          const first = document.querySelector('#shelf-grid .book:not([hidden]) .book-link');
           if (first) first.focus();
           else searchInput.blur();
         }
@@ -228,19 +341,21 @@ if (searchInput) {
     searchClear?.addEventListener('click', clearSearch);
     searchEmptyClear?.addEventListener('click', clearSearch);
 
-    document.querySelector('.shelf-grid')?.addEventListener('click', (event) => {
+    document.addEventListener('click', (event) => {
       const authorBtn = event.target.closest('button.by');
       if (!authorBtn) return;
       event.preventDefault();
       event.stopPropagation();
       const author = authorBtn.dataset.author || authorBtn.textContent?.trim() || '';
       if (!author) return;
+      if (stackDialog?.open) stackDialog.close();
       searchInput.value = author;
       applySearch(`Filtered by ${author}: `);
       if (window.scrollY > 40) window.scrollTo({ top: 0, behavior: 'smooth' });
     });
 
     document.addEventListener('keydown', (event) => {
+      if (stackDialog?.open) return;
       if (
         event.key === 'Escape' &&
         searchInput.value &&
