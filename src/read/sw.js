@@ -141,7 +141,7 @@ async function picture(request) {
   if (hit) return hit;
 
   const response = await fetch(request);
-  if (response.ok && !response.redirected) cache.put(request, response.clone());
+  if (response.ok && !response.redirected) cache.put(request, response.clone()).catch(() => {});
 
   return response;
 }
@@ -184,7 +184,7 @@ async function stale(request) {
 
   const network = fetch(request)
     .then((response) => {
-      if (response.ok && !response.redirected) cache.put(request, response.clone());
+      if (response.ok && !response.redirected) cache.put(request, response.clone()).catch(() => {});
       return response;
     })
     .catch(() => null);

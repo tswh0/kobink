@@ -4,7 +4,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use axum::{
@@ -149,10 +149,10 @@ async fn receive(
         library.path.clone()
     };
 
-    let work = work_dir();
+    let work = WorkDir::new();
 
-    if let Err(error) = tokio::fs::create_dir_all(&work).await {
-        warn!("cannot create {}: {error}", work.display());
+    if let Err(error) = tokio::fs::create_dir_all(work.path()).await {
+        warn!("cannot create {}: {error}", work.path().display());
         return redirect(back, &["write"]);
     }
 
@@ -185,7 +185,7 @@ async fn receive(
                 let file_name = field.file_name().unwrap_or_default().to_string();
                 let index = parts.len();
                 let local = safe_name(&file_name).unwrap_or_else(|| format!("part-{index}"));
-                let path = work.join(format!("{index}-{local}"));
+                let path = work.path().join(format!("{index}-{local}"));
 
                 match save(field, &path).await {
                     Ok(0) => {
@@ -207,22 +207,20 @@ async fn receive(
     }
 
     if interrupted {
-        let _ = tokio::fs::remove_dir_all(&work).await;
         return redirect(back, &["read"]);
     }
 
     if parts.is_empty() {
-        let _ = tokio::fs::remove_dir_all(&work).await;
         return redirect(back, &["empty"]);
     }
 
     let mut codes = Vec::with_capacity(parts.len());
 
     for part in parts {
-        codes.push(store(&library_path, &work, part, &profile).await);
+        codes.push(store(&library_path, work.path(), part, &profile).await);
     }
 
-    let _ = tokio::fs::remove_dir_all(&work).await;
+    drop(work);
     refresh(library).await;
     redirect(back, &codes)
 }
@@ -267,7 +265,18 @@ async fn convert(
     profile: &str,
 ) -> &'static str {
     let suffix = kcc::extension(profile);
-    let title = clean_title(&stem(name));
+    let raw_stem = stem(name);
+    let cleaned = clean_title(&raw_stem);
+    let title = if cleaned.is_empty() || cleaned.starts_with('.') {
+        let fallback = raw_stem.trim_matches(|c: char| c == '.' || c.is_whitespace());
+        if fallback.is_empty() {
+            "manga".to_string()
+        } else {
+            fallback.to_string()
+        }
+    } else {
+        cleaned
+    };
     let output = work.join(format!("{title}{suffix}"));
 
     let author = kcc::author(&series(&title), input).await;
@@ -452,13 +461,22 @@ async fn save(mut field: Field<'_>, path: &Path) -> io::Result<u64> {
     Ok(size)
 }
 
-fn work_dir() -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos())
-        .unwrap_or_default();
+struct WorkDir(PathBuf);
 
-    std::env::temp_dir().join(format!("kobink-{}-{stamp}", std::process::id()))
+impl WorkDir {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!("kobink-{}-{}", std::process::id(), Uuid::new_v4().simple())))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn safe_name(name: &str) -> Option<String> {

@@ -1,4 +1,4 @@
-import json, os, re, sys, urllib.error, urllib.request, zipfile
+import html, json, os, re, sys, urllib.error, urllib.request, zipfile
 
 series = sys.argv[1]
 sample = sys.argv[2] if len(sys.argv) > 2 else ""
@@ -16,8 +16,10 @@ def from_comicinfo(path):
         return None
     for tag in ("Writer", "Author"):
         m = re.search(rf"<{tag}>(.*?)</{tag}>", xml, re.S | re.I)
-        if m and m.group(1).strip():
-            return m.group(1).strip()
+        if m:
+            value = html.unescape(m.group(1)).strip()
+            if value:
+                return value
     return None
 
 def norm(text):
@@ -62,9 +64,12 @@ def from_anilist(title):
         or next((e for e in edges if "art" in role(e)), None)
     if not pick:
         return None
+    full = ((pick.get("node") or {}).get("name") or {}).get("full")
+    if not full:
+        return None
     titles = media.get("title") or {}
     matched = titles.get("romaji") or titles.get("english") or "?"
-    return pick["node"]["name"]["full"], matched
+    return full, matched
 
 author = from_comicinfo(sample)
 if author:

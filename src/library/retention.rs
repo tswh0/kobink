@@ -63,7 +63,8 @@ fn days(name: &str) -> u64 {
 }
 
 fn cutoff(days: u64) -> Option<SystemTime> {
-    SystemTime::now().checked_sub(Duration::from_secs(days * SECONDS_PER_DAY))
+    let seconds = days.checked_mul(SECONDS_PER_DAY)?;
+    SystemTime::now().checked_sub(Duration::from_secs(seconds))
 }
 
 fn prune_files(dir: &Path, days: u64) -> usize {

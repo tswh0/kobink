@@ -953,30 +953,42 @@ fn nav_points(html: &str) -> Vec<(String, String)> {
     let mut points = Vec::new();
     let mut rest = html;
 
-    while let Some(at) = rest.find("<a ") {
+    while let Some(at) = rest.find("<a") {
         rest = &rest[at..];
 
-        let Some(href_at) = rest.find("href=") else {
+        let Some(after_tag) = rest.as_bytes().get(2) else {
             break;
         };
-        let quote = rest[href_at + 5..].chars().next().unwrap_or('"');
-        let start = href_at + 6;
-
-        let (Some(end), Some(text_at)) = (rest[start..].find(quote), rest.find('>')) else {
-            break;
-        };
-
-        let href = decode(&rest[start..start + end]);
-        let Some(close) = rest[text_at..].find("</a>") else {
-            break;
-        };
-        let label = strip_tags(&rest[text_at + 1..text_at + close]);
-
-        if !href.is_empty() {
-            points.push((href, label));
+        if !after_tag.is_ascii_whitespace() {
+            rest = &rest[2..];
+            continue;
         }
 
-        rest = &rest[text_at + close + 4..];
+        let Some(open_end) = rest.find('>') else {
+            break;
+        };
+        let open_tag = &rest[..open_end];
+        let Some(close) = rest[open_end + 1..].find("</a>") else {
+            break;
+        };
+
+        if let Some(href_at) = open_tag.find("href=") {
+            let after_eq = &open_tag[href_at + 5..];
+            let quote = after_eq.as_bytes().first().copied();
+            if matches!(quote, Some(b'"') | Some(b'\'')) {
+                let quote = quote.unwrap() as char;
+                let value = &after_eq[1..];
+                if let Some(end) = value.find(quote) {
+                    let href = decode(&value[..end]);
+                    let label = strip_tags(&rest[open_end + 1..open_end + 1 + close]);
+                    if !href.is_empty() {
+                        points.push((href, label));
+                    }
+                }
+            }
+        }
+
+        rest = &rest[open_end + 1 + close + 4..];
     }
 
     points
@@ -1276,5 +1288,18 @@ mod tests {
         assert!(items.iter().any(|item| matches!(item, ShelfItem::Book(b, _) if b.id == pair2.id)));
         let stack_count = items.iter().filter(|i| matches!(i, ShelfItem::Stack { .. })).count();
         assert_eq!(stack_count, 1);
+    }
+
+    #[test]
+    fn nav_points_handles_bounds_and_multibyte() {
+        let html = r###"<nav><a id="x">No href</a><a href=é>Bad</a><a
+href='ch1.xhtml'><b>Ch 1</b></a><article><a href="ch2.xhtml">Ch 2</a></article></nav>"###;
+        assert_eq!(
+            nav_points(html),
+            vec![
+                ("ch1.xhtml".to_string(), "Ch 1".to_string()),
+                ("ch2.xhtml".to_string(), "Ch 2".to_string()),
+            ]
+        );
     }
 }

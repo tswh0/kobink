@@ -39,7 +39,7 @@ pub fn resolve(base: &str, href: &str) -> String {
             ".." => {
                 parts.pop();
             }
-            other => parts.push(decode(other)),
+            other => parts.push(other.to_string()),
         }
     }
 
@@ -53,7 +53,10 @@ pub fn decode(value: &str) -> String {
 
     while index < bytes.len() {
         if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let Ok(byte) = u8::from_str_radix(&value[index + 1..index + 3], 16) {
+            if let Some(byte) = std::str::from_utf8(&bytes[index + 1..index + 3])
+                .ok()
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            {
                 out.push(byte);
                 index += 3;
                 continue;
@@ -65,4 +68,20 @@ pub fn decode(value: &str) -> String {
     }
 
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_handles_multibyte_after_percent() {
+        assert_eq!(decode("%é"), "%é");
+        assert_eq!(decode("chap%201%25.xhtml"), "chap 1%.xhtml");
+    }
+
+    #[test]
+    fn resolve_does_not_double_decode() {
+        assert_eq!(resolve("text/ch1.xhtml", "../img/100%2520.png"), "img/100%20.png");
+    }
 }

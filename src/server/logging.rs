@@ -30,7 +30,10 @@ pub async fn log_request_response(req: Request, next: Next) -> Response {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<usize>().ok());
 
-    if !path.contains(LOGGED_PATH) || !length.is_some_and(|length| length <= BODY_LIMIT) {
+    if !path.contains(LOGGED_PATH)
+        || parts.headers.contains_key(header::CONTENT_ENCODING)
+        || !length.is_some_and(|length| length <= BODY_LIMIT)
+    {
         return Response::from_parts(parts, body);
     }
 
