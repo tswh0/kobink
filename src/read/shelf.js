@@ -153,10 +153,10 @@ if (stackDialog && stackDialogGrid) {
   };
 
   document.getElementById('shelf-grid')?.addEventListener('click', (event) => {
-    const trigger = event.target.closest('.stack-trigger');
-    if (!trigger) return;
-    const card = trigger.closest('.book.stack');
+    if (event.target.closest('button.by, .cover-action')) return;
+    const card = event.target.closest('.book.stack');
     if (!card) return;
+    const trigger = card.querySelector('.stack-trigger');
     openStack(card, trigger);
   });
 
