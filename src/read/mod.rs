@@ -285,8 +285,17 @@ fn build_shelf(library_path: &str, books: &[Book], library_version: u64, generat
             .map(|series| format!(r#" data-series="{}""#, escape(&series.name)))
             .unwrap_or_default();
 
+        let author = if book.author.trim().is_empty() {
+            String::from(r#"<span class="by" aria-hidden="true"></span>"#)
+        } else {
+            let escaped = escape(&book.author);
+            format!(
+                r#"<button class="by" type="button" data-author="{escaped}" aria-label="Search books by {escaped}">{escaped}</button>"#
+            )
+        };
+
         markup.push_str(&format!(
-            r#"<li class="book" data-book="{id}"{series}><div class="cover-box"><div class="cover" data-initials="{initials}"><img src="{cover}" srcset="{cover} 1x, {crisp} 2x" alt="" loading="lazy" decoding="async"></div>{actions}</div><a class="book-link" href="/read/{id}"><span class="name">{title}</span><span class="by">{author}</span><span class="read-line">{meter}</span></a></li>"#,
+            r#"<li class="book" data-book="{id}"{series}><div class="cover-box"><div class="cover" data-initials="{initials}"><img src="{cover}" srcset="{cover} 1x, {crisp} 2x" alt="" loading="lazy" decoding="async"></div>{actions}</div><a class="book-link" href="/read/{id}"><span class="name">{title}</span></a>{author}<span class="read-line">{meter}</span></li>"#,
             id = book.id,
             series = series,
             initials = escape(&initials(&book.title)),
@@ -294,7 +303,7 @@ fn build_shelf(library_path: &str, books: &[Book], library_version: u64, generat
             crisp = crisp,
             actions = actions,
             title = escape(&book.title),
-            author = escape(&book.author),
+            author = author,
             meter = meter,
         ));
         markup.push('\n');

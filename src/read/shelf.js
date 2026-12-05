@@ -111,8 +111,11 @@ document.querySelector('.shelf-grid')?.addEventListener('click', (event) => {
 const searchWrap = document.querySelector('.shelf-search');
 const searchInput = document.getElementById('shelf-search');
 const searchCount = document.getElementById('shelf-search-count');
+const searchStatus = document.getElementById('shelf-search-status');
 const searchClear = document.getElementById('shelf-search-clear');
 const searchEmpty = document.getElementById('shelf-empty');
+const searchEmptyText = document.getElementById('shelf-empty-text');
+const searchEmptyClear = document.getElementById('shelf-empty-clear');
 
 if (searchInput) {
   const fold = (value) =>
@@ -132,7 +135,29 @@ if (searchInput) {
   if (items.length === 0) {
     if (searchWrap) searchWrap.hidden = true;
   } else {
-    const applySearch = () => {
+    let urlTimer = null;
+    const flushUrl = () => {
+      clearTimeout(urlTimer);
+      urlTimer = null;
+      try {
+        const url = new URL(location.href);
+        const trimmed = searchInput.value.trim();
+        if (trimmed) url.searchParams.set('q', trimmed);
+        else url.searchParams.delete('q');
+        if (url.href !== location.href) history.replaceState(null, '', url);
+      } catch {}
+    };
+
+    const syncUrl = (immediate = false) => {
+      if (immediate) {
+        flushUrl();
+        return;
+      }
+      clearTimeout(urlTimer);
+      urlTimer = setTimeout(flushUrl, 250);
+    };
+
+    const applySearch = (announcePrefix = '') => {
       const raw = searchInput.value;
       const query = fold(raw).trim();
       const terms = query ? query.split(/\s+/) : [];
@@ -158,10 +183,29 @@ if (searchInput) {
       if (searchClear) searchClear.hidden = raw.length === 0;
       if (searchCount) searchCount.textContent = query ? `${shown}/${items.length}` : '';
       if (searchEmpty) searchEmpty.hidden = !query || shown > 0;
+      if (searchEmptyText && query && shown === 0) {
+        searchEmptyText.textContent = `No books match “${raw.trim()}”.`;
+      }
+      if (searchStatus) {
+        searchStatus.textContent = !query
+          ? ''
+          : shown === 0
+            ? `No books match “${raw.trim()}”.`
+            : `${announcePrefix}${shown} of ${items.length} books`;
+      }
+      syncUrl(Boolean(announcePrefix) || !raw);
     };
 
-    searchInput.addEventListener('input', applySearch);
-    searchInput.addEventListener('search', applySearch);
+    const clearSearch = () => {
+      searchInput.value = '';
+      applySearch();
+      searchInput.focus();
+    };
+
+    searchInput.addEventListener('input', () => applySearch());
+    searchInput.addEventListener('search', () => applySearch());
+    searchInput.addEventListener('blur', flushUrl);
+    addEventListener('pagehide', flushUrl);
     searchInput.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
         if (searchInput.value) {
@@ -171,17 +215,42 @@ if (searchInput) {
           searchInput.blur();
         }
       } else if (event.key === 'Enter') {
-        searchInput.blur();
+        if (window.matchMedia('(pointer: coarse)').matches) {
+          searchInput.blur();
+        } else {
+          const first = document.querySelector('.book:not([hidden]) .book-link');
+          if (first) first.focus();
+          else searchInput.blur();
+        }
       }
     });
 
-    searchClear?.addEventListener('click', () => {
-      searchInput.value = '';
-      applySearch();
-      searchInput.focus();
+    searchClear?.addEventListener('click', clearSearch);
+    searchEmptyClear?.addEventListener('click', clearSearch);
+
+    document.querySelector('.shelf-grid')?.addEventListener('click', (event) => {
+      const authorBtn = event.target.closest('button.by');
+      if (!authorBtn) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const author = authorBtn.dataset.author || authorBtn.textContent?.trim() || '';
+      if (!author) return;
+      searchInput.value = author;
+      applySearch(`Filtered by ${author}: `);
+      if (window.scrollY > 40) window.scrollTo({ top: 0, behavior: 'smooth' });
     });
 
     document.addEventListener('keydown', (event) => {
+      if (
+        event.key === 'Escape' &&
+        searchInput.value &&
+        event.target !== searchInput &&
+        event.target?.closest?.('.shelf-grid')
+      ) {
+        searchInput.focus();
+        searchInput.select();
+        return;
+      }
       if (
         event.key !== '/' ||
         event.metaKey ||
@@ -198,6 +267,8 @@ if (searchInput) {
       searchInput.select();
     });
 
+    const initial = new URLSearchParams(location.search).get('q');
+    if (initial !== null) searchInput.value = initial;
     if (searchInput.value) applySearch();
   }
 }
