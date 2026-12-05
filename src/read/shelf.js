@@ -10,7 +10,7 @@ function bindImages(root) {
     image.dataset.bound = '1';
     const drop = () => image.remove();
 
-    if (image.complete && image.naturalWidth === 0) {
+    if (image.isConnected && image.complete && image.naturalWidth === 0 && image.currentSrc) {
       drop();
       return;
     }
@@ -204,7 +204,6 @@ if (searchInput) {
     if (el.classList.contains('stack')) {
       const tpl = el.querySelector('template.stack-books');
       const frag = tpl ? tpl.content.cloneNode(true) : document.createDocumentFragment();
-      hydrateBooks(frag);
       const vols = Array.from(frag.children);
       stacks.push({ card: el, vols });
       vols.forEach((vol) => items.push(indexBook(vol)));
@@ -227,6 +226,7 @@ if (searchInput) {
           card.hidden = true;
           card.after(...vols);
         });
+        if (grid) hydrateBooks(grid);
       } else {
         stacks.forEach(({ card, vols }) => {
           vols.forEach((vol) => vol.remove());
