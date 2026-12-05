@@ -721,6 +721,10 @@
   }
 }
 
+.reader-page.fixed {
+  background: light-dark(var(--muted), #141414);
+}
+
 .fixed .reader-zone {
   width: 25%;
 }
