@@ -63,6 +63,99 @@
   text-wrap: pretty;
 }
 
+.shelf-search {
+  grid-column: 1 / -1;
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 28rem;
+  margin-block-start: 0.35rem;
+}
+
+.shelf-search[hidden] {
+  display: none;
+}
+
+.shelf-search-icon {
+  position: absolute;
+  inset-inline-start: 0.85rem;
+  z-index: 1;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+
+.shelf-search input {
+  width: 100%;
+  min-block-size: 2.75rem;
+  margin: 0;
+  padding: 0.5rem 5.5rem 0.5rem 2.45rem;
+  box-sizing: border-box;
+  font-size: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-medium);
+  background: var(--background);
+  color: var(--foreground);
+}
+
+.shelf-search input:focus {
+  outline: 2px solid var(--spine);
+  outline-offset: -1px;
+  border-color: var(--spine);
+}
+
+.shelf-search input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.shelf-search-count {
+  position: absolute;
+  inset-inline-end: 2.45rem;
+  z-index: 1;
+  font-family: var(--font-mono);
+  font-size: var(--text-8);
+  color: var(--muted-foreground);
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.shelf-search-clear {
+  position: absolute;
+  inset-inline-end: 0.3rem;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  min-inline-size: 2.1rem;
+  min-block-size: 2.1rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 1.2rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.shelf-search-clear:hover {
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.shelf-search-clear[hidden] {
+  display: none;
+}
+
+.shelf-empty {
+  margin: 2.5rem 0 0;
+  color: var(--muted-foreground);
+}
+
+.shelf-empty[hidden] {
+  display: none;
+}
+
 .shelf-grid {
   list-style: none;
   margin: 0;
@@ -77,6 +170,10 @@
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
+}
+
+.book[hidden] {
+  display: none;
 }
 
 .book .cover-box {
@@ -762,6 +859,10 @@
 
   .shelf-head .button {
     padding-block: 0.6rem;
+  }
+
+  .shelf-search {
+    max-width: none;
   }
 
   .shelf-grid {

@@ -16,7 +16,7 @@
 <meta name="apple-mobile-web-app-title" content="kobink">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="/style.css?v=2">
-<link rel="stylesheet" href="/reader.css?v=21">
+<link rel="stylesheet" href="/reader.css?v=22">
 </head>
 <body class="shelf-page">
 
@@ -28,11 +28,18 @@
     </div>
     <a class="button" href="/drop">Drop a book</a>
     <p class="lede">{{COUNT}}. Where you stop here is where the reader picks up.</p>
+    <div class="shelf-search" role="search">
+      <svg class="shelf-search-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><path d="m10.7 10.7 3.2 3.2"/></svg>
+      <input id="shelf-search" type="search" placeholder="Search title, author, or series…" aria-label="Search library" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+      <span class="shelf-search-count" id="shelf-search-count" aria-live="polite"></span>
+      <button class="shelf-search-clear" id="shelf-search-clear" type="button" aria-label="Clear search" hidden>×</button>
+    </div>
   </header>
   <ul class="shelf-grid">{{BOOKS}}</ul>
+  <p class="shelf-empty" id="shelf-empty" hidden>No books match your search.</p>
 </main>
 
-<script src="/shelf.js?v=4" defer></script>
+<script src="/shelf.js?v=5" defer></script>
 <script src="/pwa.js?v=1" defer></script>
 
 </body>

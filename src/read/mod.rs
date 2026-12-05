@@ -279,9 +279,16 @@ fn build_shelf(library_path: &str, books: &[Book], library_version: u64, generat
             String::new()
         };
 
+        let series = book
+            .series
+            .as_ref()
+            .map(|series| format!(r#" data-series="{}""#, escape(&series.name)))
+            .unwrap_or_default();
+
         markup.push_str(&format!(
-            r#"<li class="book" data-book="{id}"><div class="cover-box"><div class="cover" data-initials="{initials}"><img src="{cover}" srcset="{cover} 1x, {crisp} 2x" alt="" loading="lazy" decoding="async"></div>{actions}</div><a class="book-link" href="/read/{id}"><span class="name">{title}</span><span class="by">{author}</span><span class="read-line">{meter}</span></a></li>"#,
+            r#"<li class="book" data-book="{id}"{series}><div class="cover-box"><div class="cover" data-initials="{initials}"><img src="{cover}" srcset="{cover} 1x, {crisp} 2x" alt="" loading="lazy" decoding="async"></div>{actions}</div><a class="book-link" href="/read/{id}"><span class="name">{title}</span><span class="by">{author}</span><span class="read-line">{meter}</span></a></li>"#,
             id = book.id,
+            series = series,
             initials = escape(&initials(&book.title)),
             cover = cover,
             crisp = crisp,
